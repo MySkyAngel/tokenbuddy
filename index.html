@@ -71,6 +71,11 @@
   .card{background:var(--card);border:1px solid var(--border);border-radius:11px;padding:13px;box-shadow:var(--shadow);}
   .card h2{font-size:13px;margin:0 0 2px;}
   .card .hint{font-size:10px;color:var(--muted);margin:0 0 10px;}
+  .card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;}
+  .card-head>div:first-child{min-width:0;}
+  .gran{display:flex;gap:2px;background:#f3f5fb;padding:2px;border-radius:8px;border:1px solid var(--border);flex:0 0 auto;}
+  .gran button{border:none;background:transparent;color:var(--muted);font-size:10.5px;font-weight:600;padding:4px 9px;border-radius:6px;cursor:pointer;line-height:1.2;}
+  .gran button.active{background:var(--accent);color:#fff;}
   .trend-card{display:flex;flex-direction:column;}
   .trend-wrap{flex:1 1 auto;min-height:300px;position:relative;}
   .trend-wrap>svg{position:absolute;inset:0;width:100%;height:100%;display:block;}
@@ -221,14 +226,20 @@
       <div class="legend" id="legendModel"></div>
     </div>
     <div class="card">
-      <h2>每小时活跃分布</h2>
-      <p class="hint">按 24 个时段归并的 Token 消耗（含缓存读），橙线为 24 格均值</p>
+      <div class="card-head">
+        <div><h2 id="titleHour">每小时活跃分布</h2>
+          <p class="hint" id="hintHour">按 24 个时段归并的 Token 消耗（含缓存读），橙线为 24 格均值</p></div>
+        <div class="gran" data-gran><button data-g="day" class="active">日</button><button data-g="week">周</button><button data-g="month">月</button></div>
+      </div>
       <svg id="chartHour" viewBox="0 0 560 240" role="img"></svg>
       <div class="legend" id="legendHour"></div>
     </div>
     <div class="card">
-      <h2>每日模型用量比例</h2>
-      <p class="hint">各日期按模型堆叠的 Token 消耗构成（含缓存读）</p>
+      <div class="card-head">
+        <div><h2 id="titleDateModel">每日模型用量比例</h2>
+          <p class="hint" id="hintDateModel">各日期按模型堆叠的 Token 消耗构成（含缓存读）</p></div>
+        <div class="gran" data-gran><button data-g="day" class="active">日</button><button data-g="week">周</button><button data-g="month">月</button></div>
+      </div>
       <svg id="chartDateModel" viewBox="0 0 560 240" role="img"></svg>
       <div class="legend" id="legendDateModel"></div>
     </div>
@@ -236,8 +247,11 @@
 
   <section class="grid" style="grid-template-columns:1fr;">
     <div class="card trend-card">
-      <h2>每日 Token 消耗趋势</h2>
-      <p class="hint" id="trendHint">按所选日期范围展示每日 Token 消耗（input+output，含缓存读）；无消耗日记为 0</p>
+      <div class="card-head">
+        <div><h2 id="titleTrend">每日 Token 消耗趋势</h2>
+          <p class="hint" id="trendHint">按所选日期范围展示每日 Token 消耗（input+output，含缓存读）；无消耗日记为 0</p></div>
+        <div class="gran" data-gran><button data-g="day" class="active">日</button><button data-g="week">周</button><button data-g="month">月</button></div>
+      </div>
       <div class="trend-wrap" id="trendWrap"><svg id="chartDate" viewBox="0 0 1180 300" role="img"></svg><div class="trend-tip" id="trendTip"></div></div>
     </div>
   </section>
@@ -254,6 +268,42 @@ function tcompact(n){if(n>=1e8)return(n/1e8).toFixed(2)+"亿";if(n>=1e4)return(n
 const MODEL_PALETTE=["#4f46e5","#0ea5e9","#f59e0b","#10b981","#ec4899","#8b5cf6","#ef4444","#14b8a6"];
 
 let RAW=null,RANGE=0,AUTO=false,AUTO_TIMER=null,SOURCE="all",ARCHIVE=null,ARCHIVE_FILTER="all";
+
+// ---------- 时间粒度：日 / 周 / 月（三张图联动） ----------
+let GRAN="day";
+const GRAN_TXT={
+  day:{per:"每日",cnt:"天",zero:"日",avg:"日均",dist:"按小时消耗",avgLine:"时段均值"},
+  week:{per:"每周",cnt:"周",zero:"周",avg:"周均",dist:"按星期消耗",avgLine:"星期均值"},
+  month:{per:"每月",cnt:"个月",zero:"月",avg:"月均",dist:"按日消耗",avgLine:"日期均值"},
+};
+function _pad2(n){return String(n).padStart(2,"0");}
+function ymdObj(s){const a=s.split("-").map(Number);return new Date(Date.UTC(a[0],a[1]-1,a[2]));}
+// 日期 -> 所属桶的 key：周取该周周一(YYYY-MM-DD)，月取 YYYY-MM
+function granKey(s){
+  if(GRAN==="week"){const d=ymdObj(s);d.setUTCDate(d.getUTCDate()-((d.getUTCDay()+6)%7));return d.toISOString().slice(0,10);}
+  if(GRAN==="month")return s.slice(0,7);
+  return s;
+}
+function granXLabel(key){
+  if(GRAN==="month")return Number(key.slice(5))+"月";
+  return key.slice(5);
+}
+function granTip(key,from,to){
+  if(GRAN==="week")return from+" ~ "+to;
+  return key;
+}
+function setGran(g){
+  if(g!=="day"&&g!=="week"&&g!=="month")return;
+  GRAN=g;
+  document.querySelectorAll(".gran button").forEach(b=>b.classList.toggle("active",b.dataset.g===GRAN));
+  if(RAW){renderHour();renderDateModel();renderDateTrend();}
+}
+function setupGran(){
+  document.querySelectorAll(".gran").forEach(box=>box.addEventListener("click",e=>{
+    const b=e.target.closest("button[data-g]");if(!b)return;
+    setGran(b.dataset.g);
+  }));
+}
 // 同一模型在所有图表/表格里颜色固定，避免换个图就换色
 let MODEL_COLOR={};
 function buildModelColors(){
@@ -345,14 +395,39 @@ function renderModelBars(){
   });
 }
 
-// ---------- 每小时柱状：峰值高亮 + 日均参考线 ----------
+// ---------- 活跃分布柱状：日=24 小时 / 周=周一~周日 / 月=1~N 日；峰值高亮 + 均值线 ----------
+function hourDistItems(){
+  if(GRAN==="day"){
+    return (RAW.byHour||[]).map(d=>({label:d.hour+":00",total:d.total}));
+  }
+  const byDate=RAW.byDate||[];
+  if(GRAN==="week"){
+    const wd=["周一","周二","周三","周四","周五","周六","周日"];
+    const sums=[0,0,0,0,0,0,0];
+    byDate.forEach(d=>{const i=(ymdObj(d.date).getUTCDay()+6)%7;sums[i]+=d.total;});
+    return sums.map((v,i)=>({label:wd[i],total:v}));
+  }
+  let maxd=0;byDate.forEach(d=>{const dd=Number(d.date.slice(8));if(dd>maxd)maxd=dd;});
+  const sums=new Array(maxd).fill(0);
+  byDate.forEach(d=>{sums[Number(d.date.slice(8))-1]+=d.total;});
+  return sums.map((v,i)=>({label:(i+1)+"日",total:v}));
+}
 function renderHour(){
   const svg=document.getElementById("chartHour");clear(svg);
-  const data=RAW.byHour||[];
+  const g=GRAN_TXT[GRAN];
+  const titleEl=document.getElementById("titleHour");
+  const hintEl=document.getElementById("hintHour");
+  const data=hourDistItems();
   const W=560,H=240,padL=44,padR=12,padT=18,padB=30;
   const iW=W-padL-padR,iH=H-padT-padB;
   const lh=document.getElementById("legendHour");
-  if(!data.length){
+  if(titleEl)titleEl.textContent=GRAN==="day"?"每小时活跃分布":(GRAN==="week"?"每周活跃分布":"每月活跃分布");
+  if(hintEl)hintEl.textContent=GRAN==="day"
+    ?"按 24 个时段归并的 Token 消耗（含缓存读），橙线为 24 格均值"
+    :(GRAN==="week"
+      ?"按周一~周日归并的 Token 消耗（含缓存读），橙线为 7 格均值"
+      :"按 1~"+data.length+" 日归并的 Token 消耗（含缓存读），橙线为 "+data.length+" 格均值");
+  if(!data.length||data.every(d=>!d.total)){
     const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":13});t.textContent="暂无数据";svg.appendChild(t);
     if(lh)lh.innerHTML="";return;
   }
@@ -363,78 +438,95 @@ function renderHour(){
   for(let i=0;i<=4;i++){const v=max*i/4,y=yAt(v);
     svg.appendChild(svgEl("line",{x1:padL,y1:y,x2:W-padR,y2:y,stroke:"#eef0f5"}));
     const tt=svgEl("text",{x:padL-7,y:y+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});tt.textContent=tcompact(v);svg.appendChild(tt);}
-  const slot=iW/24,bw=Math.min(slot*0.62,17);
-  // 时段均值虚线：24 个格子（10 天累计）的平均，不是"每天该小时平均"
+  const slot=iW/Math.max(data.length,1),bw=Math.min(slot*0.62,GRAN==="day"?17:30);
   if(avg>0){
     const avgLine=svgEl("line",{x1:padL,y1:yAt(avg),x2:W-padR,y2:yAt(avg),stroke:"#f59e0b","stroke-width":1,"stroke-dasharray":"4 3",opacity:.75});
-    avgLine.appendChild(svgEl("title",{})).textContent=`时段均值 ${tcompact(avg)}\n= 10 天合计 ${tcompact(sum)} ÷ 24 个时段\n（若按每天该小时平均，需再÷10 天 ≈ ${tcompact(avg/10)}）`;
+    avgLine.appendChild(svgEl("title",{})).textContent=`${g.avgLine} ${tcompact(avg)}\n= 合计 ${tcompact(sum)} ÷ ${data.length} 格`;
     svg.appendChild(avgLine);
     const at=svgEl("text",{x:W-padR,y:yAt(avg)-5,"text-anchor":"end","font-size":8.5,fill:"#b45309","font-weight":700});
-    at.textContent="时段均值 "+tcompact(avg);svg.appendChild(at);
+    at.textContent=g.avgLine+" "+tcompact(avg);svg.appendChild(at);
   }
+  const labelStep=GRAN==="day"?3:Math.max(1,Math.ceil(data.length/12));
   data.forEach((d,i)=>{
     const cx=padL+slot*i+slot/2,h=d.total/max*iH,y=padT+iH-h;
     const isPeak=i===peak&&d.total>0;
     const c=isPeak?"#f59e0b":"#4f46e5";
     const r=svgEl("rect",{x:cx-bw/2,y,width:bw,height:Math.max(h,1),rx:3,fill:c,opacity:isPeak?1:.9});
-    r.appendChild(svgEl("title",{})).textContent=`${i} 时 · ${nfmt(d.total)} tokens（占全天 ${(d.total/Math.max(sum,1)*100).toFixed(1)}%）`;
+    r.appendChild(svgEl("title",{})).textContent=`${d.label} · ${nfmt(d.total)} tokens（占 ${(d.total/Math.max(sum,1)*100).toFixed(1)}%）`;
     svg.appendChild(r);
     if(isPeak&&h>14){
       const v=svgEl("text",{x:cx,y:y-5,"text-anchor":"middle","font-size":9,"font-weight":800,fill:"#b45309"});
       v.textContent=tcompact(d.total);svg.appendChild(v);
     }
-    if(i%3===0){
+    if(i%labelStep===0){
       const lab=svgEl("text",{x:cx,y:H-padB+14,"text-anchor":"middle","font-size":8.5,fill:"#9ca3af"});
-      lab.textContent=i+":00";svg.appendChild(lab);
+      lab.textContent=d.label;svg.appendChild(lab);
     }
   });
   svg.appendChild(svgEl("line",{x1:padL,y1:padT+iH,x2:W-padR,y2:padT+iH,stroke:"#cbd5e1"}));
-  if(lh)lh.innerHTML=`<div class="item"><span class="dot" style="background:#4f46e5"></span>按小时消耗</div>`
-    +(data[peak].total>0?`<div class="item"><span class="dot" style="background:#f59e0b"></span>峰值 ${peak}:00</div>`:"")
-    +`<div class="item"><span class="dot" style="background:#f59e0b;height:2px;border-radius:0"></span>时段均值线</div>`;
+  if(lh)lh.innerHTML=`<div class="item"><span class="dot" style="background:#4f46e5"></span>${g.dist}</div>`
+    +(data[peak]&&data[peak].total>0?`<div class="item"><span class="dot" style="background:#f59e0b"></span>峰值 ${data[peak].label}</div>`:"")
+    +`<div class="item"><span class="dot" style="background:#f59e0b;height:2px;border-radius:0"></span>${g.avgLine}线</div>`;
 }
 
-// ---------- 每日模型堆叠：圆角柱 + 白色分隔，颜色全局统一 ----------
+// ---------- 模型堆叠：按 日/周/月 分桶 + 圆角柱 + 白色分隔，颜色全局统一 ----------
+function modelBuckets(){
+  const dates=(RAW.byDate||[]).map(d=>d.date);
+  const byDateModel=RAW.byDateModel||{};
+  const map={},arr=[];
+  dates.forEach(dt=>{
+    const k=granKey(dt);
+    let b=map[k];
+    if(!b){b=map[k]={key:k,from:dt,to:dt,total:0,models:{}};arr.push(b);}
+    b.to=dt;
+    const dm=byDateModel[dt]||{};
+    for(const m in dm){const v=dm[m]||0;if(!v)continue;b.models[m]=(b.models[m]||0)+v;b.total+=v;}
+  });
+  return arr;
+}
 function renderDateModel(){
   const svg=document.getElementById("chartDateModel");clear(svg);
-  const dates=(RAW.byDate||[]).map(d=>d.date);
+  const g=GRAN_TXT[GRAN];
+  const titleEl=document.getElementById("titleDateModel");
+  const hintEl=document.getElementById("hintDateModel");
+  if(titleEl)titleEl.textContent=g.per+"模型用量比例";
+  if(hintEl)hintEl.textContent="各"+(GRAN==="day"?"日期":(GRAN==="week"?"周":"月"))+"按模型堆叠的 Token 消耗构成（含缓存读）";
+  const buckets=modelBuckets();
   const W=560,H=240,padL=44,padR=12,padT=34,padB=40,iW=W-padL-padR,iH=H-padT-padB;
-  const byDateModel=RAW.byDateModel||{};
   const ld=document.getElementById("legendDateModel");
   const present=new Set();
-  dates.forEach(dt=>{const dm=byDateModel[dt]||{};for(const m in dm)if(dm[m]>0)present.add(m);});
+  buckets.forEach(b=>{for(const m in b.models)if(b.models[m]>0)present.add(m);});
   const models=(RAW.byModel||[]).map(m=>m.model).filter(m=>present.has(m));
-  if(!dates.length){
+  if(!buckets.length){
     const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":13});t.textContent="暂无数据";svg.appendChild(t);
     if(ld)ld.innerHTML="";return;
   }
-  const dateTotal={};RAW.byDate.forEach(d=>dateTotal[d.date]=d.total);
-  const max=Math.max(...dates.map(d=>dateTotal[d]),1);
-  const slot=iW/dates.length,bw=Math.min(slot*0.6,46);
+  const max=Math.max(...buckets.map(b=>b.total),1);
+  const slot=iW/buckets.length,bw=Math.min(slot*0.6,46);
   for(let i=0;i<=4;i++){const v=max*i/4,y=padT+iH-v/max*iH;
     svg.appendChild(svgEl("line",{x1:padL,y1:y,x2:W-padR,y2:y,stroke:"#eef0f5"}));
     const tt=svgEl("text",{x:padL-7,y:y+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});tt.textContent=tcompact(v);svg.appendChild(tt);}
   const defs=svgEl("defs");svg.appendChild(defs);
-  dates.forEach((dt,di)=>{
+  buckets.forEach((b,di)=>{
     const cx=padL+slot*di+slot/2,x=cx-bw/2;
-    const totalH=Math.max(dateTotal[dt]/max*iH,1),top=padT+iH-totalH;
+    const totalH=Math.max(b.total/max*iH,1),top=padT+iH-totalH;
     const cid=`dmClip${di}`;
     const clip=svgEl("clipPath",{id:cid});
     clip.appendChild(svgEl("rect",{x,y:top,width:bw,height:totalH,rx:Math.min(4,bw/4)}));
     defs.appendChild(clip);
     let yBase=padT+iH;
-    const dm=byDateModel[dt]||{};
+    const tipName=granTip(b.key,b.from,b.to);
     models.forEach(m=>{
-      const v=dm[m]||0;if(!v)return;
+      const v=b.models[m]||0;if(!v)return;
       const h=v/max*iH,drawnH=Math.max(h,0.7),y=yBase-drawnH;
       const r=svgEl("rect",{x,y,width:bw,height:drawnH,fill:mcolor(m),"clip-path":`url(#${cid})`,stroke:"#fff","stroke-width":0.9});
-      r.appendChild(svgEl("title",{})).textContent=`${dt} · ${m}\n${nfmt(v)} tokens（占当日 ${(v/Math.max(dateTotal[dt],1)*100).toFixed(1)}%）`;
+      r.appendChild(svgEl("title",{})).textContent=`${tipName} · ${m}\n${nfmt(v)} tokens（占${GRAN==="day"?"当日":(GRAN==="week"?"当周":"当月")} ${(v/Math.max(b.total,1)*100).toFixed(1)}%）`;
       svg.appendChild(r);yBase=y;
     });
     const tl=svgEl("text",{x:cx,y:Math.max(top-7,padT-18),"text-anchor":"middle","font-size":9,"font-weight":800,fill:"#374151"});
-    tl.textContent=tcompact(dateTotal[dt]);svg.appendChild(tl);
+    tl.textContent=tcompact(b.total);svg.appendChild(tl);
     const lab=svgEl("text",{x:cx,y:H-padB+15,"text-anchor":"middle","font-size":9,fill:"#6b7280"});
-    lab.textContent=dt.slice(5);svg.appendChild(lab);
+    lab.textContent=granXLabel(b.key);svg.appendChild(lab);
   });
   svg.appendChild(svgEl("line",{x1:padL,y1:padT+iH,x2:W-padR,y2:padT+iH,stroke:"#cbd5e1"}));
   const zl=svgEl("text",{x:padL-7,y:padT+iH+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});zl.textContent="0";svg.appendChild(zl);
@@ -461,6 +553,17 @@ function denseDateSeries(){
   }
   return out.length?out:raw;
 }
+// 日粒度的连续日历按 周/月 归并成桶（周按周一起算，月按自然月）
+function bucketDaily(days){
+  const map={},arr=[];
+  days.forEach(d=>{
+    const k=granKey(d.date);
+    let b=map[k];
+    if(!b){b=map[k]={date:k,from:d.date,to:d.date,total:0};arr.push(b);}
+    b.total+=d.total;b.to=d.date;
+  });
+  return arr;
+}
 function renderDateTrend(){
   const svg=document.getElementById("chartDate");clear(svg);
   const wrap=document.getElementById("trendWrap");
@@ -471,11 +574,18 @@ function renderDateTrend(){
   const padL=52,padR=20,padT=26,padB=30,iW=W-padL-padR,iH=H-padT-padB;
   // 按所选日期范围补齐连续日历：无消耗的日期补 0，让趋势严格对应日期选择，
   // 而不是跳过空白日期导致 X 轴日期跳变（如 12-10 直接到 12-13）。
-  const data=denseDateSeries();
+  const g=GRAN_TXT[GRAN];
+  const daily=denseDateSeries();
+  const data=GRAN==="day"?daily:bucketDaily(daily);
+  const titleEl=document.getElementById("titleTrend");
+  if(titleEl)titleEl.textContent=g.per+" Token 消耗趋势";
   const th=document.getElementById("trendHint");
   if(th){
     const rangeLbl=((RAW.sources||{}).rangeDays||0)>0?("近"+RAW.sources.rangeDays+"天"):"全部";
-    th.textContent=`${rangeLbl} · ${data.length} 天（${data[0]?data[0].date:"—"} ~ ${data.length?data[data.length-1].date:"—"}）每日 Token 消耗（input+output，含缓存读）；无消耗日记为 0`;
+    const d0=data[0],d1=data[data.length-1];
+    const spanFrom=d0?(GRAN==="day"?d0.date:d0.from):"—";
+    const spanTo=d1?(GRAN==="day"?d1.date:d1.to):"—";
+    th.textContent=`${rangeLbl} · ${data.length} ${g.cnt}（${spanFrom} ~ ${spanTo}）${g.per} Token 消耗（input+output，含缓存读）；无消耗${g.zero}记为 0`;
   }
   if(!data.length){
     const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":14});t.textContent="暂无数据";svg.appendChild(t);
@@ -499,11 +609,11 @@ function renderDateTrend(){
   const aP=dP+`L ${xAt(data.length-1)} ${padT+iH} L ${xAt(0)} ${padT+iH} Z`;
   svg.appendChild(svgEl("path",{d:aP,fill:`url(#${gid})`}));
   svg.appendChild(svgEl("path",{d:dP,fill:"none",stroke:"#4f46e5","stroke-width":2.5,"stroke-linejoin":"round","stroke-linecap":"round"}));
-  // 日均虚线
+  // 均值虚线
   if(avg>0){
     svg.appendChild(svgEl("line",{x1:padL,y1:yAt(avg),x2:W-padR,y2:yAt(avg),stroke:"#f59e0b","stroke-width":1,"stroke-dasharray":"5 4",opacity:.8}));
     const at=svgEl("text",{x:W-padR-2,y:yAt(avg)-6,"text-anchor":"end","font-size":9.5,fill:"#b45309","font-weight":700});
-    at.textContent="日均 "+tcompact(avg);svg.appendChild(at);
+    at.textContent=g.avg+" "+tcompact(avg);svg.appendChild(at);
   }
   // 峰值标注（放在点位右侧，避免和顶轴/折线打架）
   let pi=0;data.forEach((d,i)=>{if(d.total>data[pi].total)pi=i;});
@@ -520,12 +630,12 @@ function renderDateTrend(){
   data.forEach((d,i)=>{
     const x=xAt(i),y=yAt(d.total);
     const c=svgEl("circle",{cx:x,cy:y,r:3.2,fill:"#4f46e5",stroke:"#fff","stroke-width":1.4});
-    c.appendChild(svgEl("title",{})).textContent=`${d.date}\n${nfmt(d.total)} tokens`;
+    c.appendChild(svgEl("title",{})).textContent=`${GRAN==="week"?d.from+" ~ "+d.to:d.date}\n${nfmt(d.total)} tokens`;
     svg.appendChild(c);
     if(i%Math.ceil(data.length/12)===0||i===data.length-1){
       const anchor=i===0?"start":(i===data.length-1?"end":"middle");
       const t=svgEl("text",{x,y:padT+iH+16,"text-anchor":anchor,"font-size":9,fill:"#9ca3af"});
-      t.textContent=d.date.slice(5);svg.appendChild(t);
+      t.textContent=granXLabel(d.date);svg.appendChild(t);
     }
   });
   svg.appendChild(svgEl("line",{x1:padL,y1:padT+iH,x2:W-padR,y2:padT+iH,stroke:"#d1d5db"}));
@@ -541,7 +651,7 @@ function renderDateTrend(){
     cross.setAttribute("x1",hx);cross.setAttribute("x2",hx);cross.style.display="";
     hoverDot.setAttribute("cx",hx);hoverDot.setAttribute("cy",hy);hoverDot.style.display="";
     if(tip){
-      tip.innerHTML=`<b>${d.date}</b> · ${tcompact(d.total)}（${nfmt(d.total)}）`;
+      tip.innerHTML=`<b>${GRAN==="week"?d.from+" ~ "+d.to:d.date}</b> · ${tcompact(d.total)}（${nfmt(d.total)}）`;
       tip.classList.add("show");
       const left=Math.min(Math.max(hx*(r.width/W),70),r.width-70);
       tip.style.left=left+"px";tip.style.top=(hy*(r.height/H))+"px";
@@ -870,6 +980,9 @@ setupPort();
 setupSource();
 setupDiscover();
 setupSources();
+setupGran();
+// 支持 ?gran=day|week|month 直达某个粒度（便于分享/截图）
+try{const gm=(new URLSearchParams(location.search).get("gran")||"").toLowerCase();if(gm==="day"||gm==="week"||gm==="month")setGran(gm);}catch(e){}
 setupTrendResize();
 load();
 </script>
