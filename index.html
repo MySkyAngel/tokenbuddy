@@ -76,6 +76,10 @@
   .gran{display:flex;gap:2px;background:#f3f5fb;padding:2px;border-radius:8px;border:1px solid var(--border);flex:0 0 auto;}
   .gran button{border:none;background:transparent;color:var(--muted);font-size:10.5px;font-weight:600;padding:4px 9px;border-radius:6px;cursor:pointer;line-height:1.2;}
   .gran button.active{background:var(--accent);color:#fff;}
+  /* 顶部统一的时间粒度控件（唯一入口，三张图联动） */
+  .gran.gran-top{background:#fff;padding:3px;border-radius:9px;align-items:center;}
+  .gran-top .gran-lbl{font-size:10px;color:var(--muted);padding:0 4px 0 6px;white-space:nowrap;}
+  .gran-top button{font-size:11px;padding:5px 12px;border-radius:6px;}
   .trend-card{display:flex;flex-direction:column;}
   .trend-wrap{flex:1 1 auto;min-height:300px;position:relative;}
   .trend-wrap>svg{position:absolute;inset:0;width:100%;height:100%;display:block;}
@@ -170,12 +174,11 @@
       <div class="sub" id="subtitle">加载中…</div>
     </div>
     <div class="ctrls">
-      <div class="chips" id="rangeChips">
-        <button class="chip active" data-r="0">全部</button>
-        <button class="chip" data-r="1">近1天</button>
-        <button class="chip" data-r="3">近3天</button>
-        <button class="chip" data-r="7">近7天</button>
-        <button class="chip" data-r="30">近30天</button>
+      <div class="gran gran-top" id="granBox" data-gran title="三张图表的时间粒度，切换后联动">
+        <span class="gran-lbl">时间粒度</span>
+        <button data-g="day" class="active">日</button>
+        <button data-g="week">周</button>
+        <button data-g="month">月</button>
       </div>
       <div class="toggle" id="autoToggle"><span class="dot"></span>自动刷新</div>
       <div class="srcbox" title="自定义日志目录，留空则使用默认 ~/.workbuddy/logs">
@@ -229,7 +232,6 @@
       <div class="card-head">
         <div><h2 id="titleHour">每小时活跃分布</h2>
           <p class="hint" id="hintHour">按 24 个时段归并的 Token 消耗（含缓存读），橙线为 24 格均值</p></div>
-        <div class="gran" data-gran><button data-g="day" class="active">日</button><button data-g="week">周</button><button data-g="month">月</button></div>
       </div>
       <svg id="chartHour" viewBox="0 0 560 240" role="img"></svg>
       <div class="legend" id="legendHour"></div>
@@ -238,7 +240,6 @@
       <div class="card-head">
         <div><h2 id="titleDateModel">每日模型用量比例</h2>
           <p class="hint" id="hintDateModel">各日期按模型堆叠的 Token 消耗构成（含缓存读）</p></div>
-        <div class="gran" data-gran><button data-g="day" class="active">日</button><button data-g="week">周</button><button data-g="month">月</button></div>
       </div>
       <svg id="chartDateModel" viewBox="0 0 560 240" role="img"></svg>
       <div class="legend" id="legendDateModel"></div>
@@ -250,7 +251,6 @@
       <div class="card-head">
         <div><h2 id="titleTrend">每日 Token 消耗趋势</h2>
           <p class="hint" id="trendHint">按所选日期范围展示每日 Token 消耗（input+output，含缓存读）；无消耗日记为 0</p></div>
-        <div class="gran" data-gran><button data-g="day" class="active">日</button><button data-g="week">周</button><button data-g="month">月</button></div>
       </div>
       <div class="trend-wrap" id="trendWrap"><svg id="chartDate" viewBox="0 0 1180 300" role="img"></svg><div class="trend-tip" id="trendTip"></div></div>
     </div>
@@ -507,6 +507,9 @@ function renderDateModel(){
     svg.appendChild(svgEl("line",{x1:padL,y1:y,x2:W-padR,y2:y,stroke:"#eef0f5"}));
     const tt=svgEl("text",{x:padL-7,y:y+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});tt.textContent=tcompact(v);svg.appendChild(tt);}
   const defs=svgEl("defs");svg.appendChild(defs);
+  let maxBi=0;buckets.forEach((b,i)=>{if(b.total>buckets[maxBi].total)maxBi=i;});
+  const dense=buckets.length>10;
+  const labStep=Math.max(1,Math.ceil(buckets.length/8));
   buckets.forEach((b,di)=>{
     const cx=padL+slot*di+slot/2,x=cx-bw/2;
     const totalH=Math.max(b.total/max*iH,1),top=padT+iH-totalH;
@@ -523,10 +526,15 @@ function renderDateModel(){
       r.appendChild(svgEl("title",{})).textContent=`${tipName} · ${m}\n${nfmt(v)} tokens（占${GRAN==="day"?"当日":(GRAN==="week"?"当周":"当月")} ${(v/Math.max(b.total,1)*100).toFixed(1)}%）`;
       svg.appendChild(r);yBase=y;
     });
-    const tl=svgEl("text",{x:cx,y:Math.max(top-7,padT-18),"text-anchor":"middle","font-size":9,"font-weight":800,fill:"#374151"});
-    tl.textContent=tcompact(b.total);svg.appendChild(tl);
-    const lab=svgEl("text",{x:cx,y:H-padB+15,"text-anchor":"middle","font-size":9,fill:"#6b7280"});
-    lab.textContent=granXLabel(b.key);svg.appendChild(lab);
+    if(!dense||di===maxBi){
+      const c=di===maxBi?"#b45309":"#374151";
+      const tl=svgEl("text",{x:cx,y:Math.max(top-7,padT-18),"text-anchor":"middle","font-size":9,"font-weight":800,fill:c});
+      tl.textContent=tcompact(b.total);svg.appendChild(tl);
+    }
+    if(di%labStep===0||di===buckets.length-1){
+      const lab=svgEl("text",{x:cx,y:H-padB+15,"text-anchor":"middle","font-size":9,fill:"#6b7280"});
+      lab.textContent=granXLabel(b.key);svg.appendChild(lab);
+    }
   });
   svg.appendChild(svgEl("line",{x1:padL,y1:padT+iH,x2:W-padR,y2:padT+iH,stroke:"#cbd5e1"}));
   const zl=svgEl("text",{x:padL-7,y:padT+iH+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});zl.textContent="0";svg.appendChild(zl);
@@ -872,11 +880,6 @@ async function refresh(){
     RAW=await r.json();render();toast("已刷新");
   }catch(e){toast("刷新失败: "+e.message);}
 }
-document.getElementById("rangeChips").addEventListener("click",e=>{
-  const b=e.target.closest(".chip");if(!b)return;
-  document.querySelectorAll("#rangeChips .chip").forEach(c=>c.classList.remove("active"));
-  b.classList.add("active");RANGE=parseInt(b.dataset.r,10);load();
-});
 const at=document.getElementById("autoToggle");
 at.addEventListener("click",()=>{AUTO=!AUTO;at.classList.toggle("on",AUTO);
   if(AUTO){AUTO_TIMER=setInterval(load,30000);toast("已开启自动刷新(30s)");}
