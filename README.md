@@ -1,0 +1,108 @@
+# 巴迪托肯 Token 消耗看板（TokenBuddy）
+
+本地运行的单机 Windows 桌面看板，把本机 **WorkBuddy** 与 **CodeBuddy** 的模型 Token 消耗合并统计、可视化展示。
+Python + 单页 HTML 实现，可打包成单个 exe，带系统托盘与本地 HTTP 服务（默认端口 `18866`），无任何云端依赖。
+
+## 功能
+
+- **两个数据源自动合并**
+  - WorkBuddy（主源）：扫描 `~/.workbuddy/logs/**/*.log` 的 `prompt_tokens / completion_tokens / total_tokens`
+  - CodeBuddy（附加源）：扫描 `~/.codebuddy/projects/**/*.jsonl` 的逐请求用量 `providerData.rawUsage`
+- **KPI**：总计 Token、日均（活跃天）、会话数、轮次（请求）、模型数、输入/输出比、缓存读占比、预估金额（估算）
+- **图表**（原生 SVG，无第三方库）：工作空间活跃分布、各模型 Token 消耗、每小时活跃分布、每日模型用量比例（堆叠）、每日 Token 消耗趋势
+- **筛选**：时间范围「全部 / 近1天 / 近3天 / 近7天 / 近30天」；来源「全部合并 / WorkBuddy / CodeBuddy」
+- **数据源管理**：页面内启停 / 移除 / 添加附加数据源，自动发现可用日志目录，更换端口，开机自启，自动刷新
+- **历史兜底**：日志被轮转删除后，从本地归档库 `files_archive.db` 补回统计；每 6 小时自动归档一次
+- **增量缓存**：`usage_cache.json` 按文件 mtime + size 增量重扫，只重算有变化的文件
+
+## 统计口径
+
+| 数据源 | 解析对象 | 口径 |
+|---|---|---|
+| CodeBuddy | `*.jsonl` 中带 `rawUsage` 的行 | **总量 = `total_tokens`**（`prompt_tokens` 含缓存读 + `completion_tokens`），**含缓存读**，与 CodeBuddy 界面显示的「Tokens」一致；缓存命中 `prompt_cache_hit_tokens` 另记入「缓存读」，不再从总量中扣减 |
+| WorkBuddy | `*.log` 中含 `prompt_tokens` 的响应行 | 逐请求累加 `prompt_tokens + completion_tokens`，日志无缓存字段 |
+
+补充说明：
+
+- **缓存读**：多轮对话中重复发送的上下文前缀命中服务端缓存，计为 `prompt_cache_hit_tokens`。它**同样计积分**，但单价低得多（实测 `deepseek-v4.1-flash`：未命中输入 ≈36、缓存读 ≈0.96、输出 ≈132.5 积分 / 百万 token，每条明细的 `rawUsage.credit` 为实际扣分）；免费模型（如 `hy4flash-free`）`credit` 为 0。
+- **去重**：同一文件内按 `(id, messageId, timestamp)` 去重，避免同一次调用重复计数。
+- **模型名归并**：`hy4-flash → hy4flash`、`hy4-flash-free → hy4flash-free`。
+- **会话归属**：子代理文件 `.../<父会话>/subagents/*.jsonl` 归到父会话；工作空间取顶层 `cwd`。
+- **预估金额**：模型总量 × 内置示意单价（`PRICING`，元 / 百万 token），仅供参考。
+
+## 数据与配置位置
+
+| 项目 | 位置 |
+|---|---|
+| WorkBuddy 主源 | `~/.workbuddy/logs/<YYYY-MM-DD>/*.log` |
+| CodeBuddy 附加源 | `~/.codebuddy/projects/<项目>/<会话>.jsonl`（启动时自动注册，名为 `CodeBuddy`） |
+| 配置文件 | `%LOCALAPPDATA%\BuddyTokenBoard\config.json` |
+| 增量缓存 | `%LOCALAPPDATA%\BuddyTokenBoard\usage_cache.json` |
+| 归档库 | `%LOCALAPPDATA%\BuddyTokenBoard\files_archive.db` |
+
+`config.json` 示例：
+
+```json
+{
+  "port": 18866,
+  "logsDir": "C:\\Users\\<你>\\.workbuddy\\logs",
+  "extraSources": [
+    { "id": "codebuddy", "dir": "C:\\Users\\<你>\\.codebuddy\\projects", "name": "CodeBuddy", "enabled": true }
+  ],
+  "archiveDb": "C:\\Users\\<你>\\.workbuddy\\restored-2026-11-06\\workbuddy.db",
+  "removedDirs": []
+}
+```
+
+> 修改解析逻辑或统计口径后，需要递增 `app.py` 里的 `CACHE_VER`，让旧的 `usage_cache.json` 整体失效并强制重扫。
+
+## 运行
+
+```powershell
+# 源码直接运行（托盘 + 自动打开浏览器）
+python app.py
+
+# 只起 HTTP 服务，不开托盘 / 不自动开浏览器
+python app.py --server-only
+```
+
+依赖：Python 3.10+（实测 3.13）。`pystray`、`Pillow`、`pywin32` 仅托盘与图标需要，缺失时仍可作为纯服务运行。
+
+### 打包 exe
+
+```powershell
+pip install pyinstaller pystray pillow pywin32
+pyinstaller --noconfirm --clean 巴迪托肯.spec
+```
+
+产物为 `dist/巴迪托肯.exe`（`index.html`、`app.ico` 已打进单文件）。
+
+## HTTP API
+
+| 方法与路径 | 说明 |
+|---|---|
+| `GET /api/usage?range=0&source=all` | 统计结果。`range`：`0` 全部，`N` 近 N 天；`source`：`all` 或数据源 id |
+| `POST /api/refresh?range=&source=` | 强制重扫并返回统计 |
+| `GET /api/sources` | 数据源列表 |
+| `POST /api/sources` | `{"action":"add\|toggle\|remove","id":"…","dir":"…"}` |
+| `GET /api/source` / `POST /api/set_source` | 查看 / 切换主源目录 |
+| `GET /api/discover?root=` | 从根目录向下发现可用日志目录 |
+| `GET /api/archive` | 会话档案（上下文占用，不计入 Token 总量） |
+| `POST /api/set_port` | 更换端口 |
+| `GET /api/health` | 健康检查 |
+
+## 目录结构
+
+```
+app.py            主程序：HTTP 服务、日志扫描与解析、聚合、缓存、归档、托盘
+index.html        前端页面：KPI、SVG 图表、数据源管理（零外部依赖）
+巴迪托肯.spec      PyInstaller 打包配置（内嵌 index.html 与 app.ico）
+app.ico           程序图标
+```
+
+## 排查提示
+
+- **CodeBuddy 数字对不上**：先看 `~/.codebuddy/projects/<项目>/<会话>.jsonl` 里的 `providerData.rawUsage`，核对 `timestamp`（毫秒）、`model`、`rawUsage.total_tokens` / `prompt_cache_hit_tokens`。
+- **CodeBuddy 换了存储位置或字段**：修改 `app.py` 中 `_looks_like_codebuddy_session`（路径判定）、`_scan_codebuddy_session`（字段解析）、`auto_register_codebuddy`（自动注册目录），并递增 `CACHE_VER`。
+- **界面「添加数据源」**：只校验含 `.log` 文件的目录；纯 `.jsonl` 的 CodeBuddy 源由启动时自动注册，或直接编辑 `config.json` 的 `extraSources`。
+- **误点了「移除」**：被移除的目录会记入 `config.json` 的 `removedDirs`，下次启动不会自动挂回；要恢复请从 `removedDirs` 中删掉该路径后重启。

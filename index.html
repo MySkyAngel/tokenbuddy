@@ -1,0 +1,877 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>巴迪托肯 Token 消耗看板</title>
+<style>
+  :root{
+    --bg:#eef1f8; --card:#fff; --text:#1f2937; --muted:#6b7280; --border:#e6e9f2;
+    --accent:#4f46e5; --accent2:#0ea5e9; --accent3:#f59e0b; --accent4:#10b981;
+    --shadow:0 1px 3px rgba(16,24,40,.06),0 6px 16px rgba(16,24,40,.05);
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;background:var(--bg);color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;font-size:13px;}
+  .wrap{max-width:1280px;margin:0 auto;padding:14px 16px 40px;}
+  header.top{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:12px;}
+  header.top h1{font-size:19px;margin:0;}
+  header.top .sub{color:var(--muted);font-size:11px;margin-top:3px;}
+  .ctrls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex:1 1 auto;min-width:0;}
+  .chips{display:flex;gap:4px;background:#fff;padding:3px;border-radius:9px;border:1px solid var(--border);}
+  .chip{border:none;background:transparent;color:var(--muted);font-size:11px;padding:5px 10px;border-radius:6px;cursor:pointer;font-weight:600;}
+  .chip.active{background:var(--accent);color:#fff;}
+  .toggle{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--muted);background:#fff;border:1px solid var(--border);border-radius:9px;padding:5px 10px;cursor:pointer;}
+  .toggle .dot{width:9px;height:9px;border-radius:50%;background:#cbd5e1;}
+  .toggle.on .dot{background:#10b981;}
+  .portbox{display:flex;align-items:center;gap:5px;background:#fff;border:1px solid var(--border);border-radius:9px;padding:4px 7px;}
+  .portbox input{width:68px;border:none;outline:none;font-size:11px;font-family:Consolas,monospace;}
+  .srcbox{display:flex;align-items:center;gap:5px;background:#fff;border:1px solid var(--border);border-radius:9px;padding:4px 7px;flex:1 1 320px;min-width:250px;position:relative;}
+  .srcbox>span{flex:0 0 auto;white-space:nowrap;}
+  .srcbox input{flex:1 1 auto;width:auto;min-width:90px;border:none;outline:none;font-size:11px;font-family:Consolas,monospace;}
+  .srcbox button{flex:0 0 auto;border:none;background:var(--accent);color:#fff;font-size:11px;font-weight:600;border-radius:6px;padding:4px 9px;cursor:pointer;}
+  .srcbox button.ghost{background:#eef1f8;color:var(--accent);}
+  .srcbox button:disabled{opacity:.6;}
+
+  /* 根目录搜索发现面板 */
+  .discover-panel{position:absolute;top:calc(100% + 8px);right:0;width:min(620px,86vw);
+    background:#fff;border:1px solid var(--border);border-radius:12px;
+    box-shadow:0 12px 36px rgba(16,24,40,.18);padding:12px;z-index:40;text-align:left;}
+  .discover-panel[hidden]{display:none;}
+  .dp-head{display:flex;align-items:center;justify-content:space-between;font-size:12px;font-weight:700;margin-bottom:9px;}
+  .dp-close{cursor:pointer;color:var(--muted);font-size:17px;line-height:1;padding:0 4px;}
+  .dp-row{display:flex;gap:6px;margin-bottom:7px;}
+  .dp-row input{flex:1 1 auto;min-width:0;flex-grow:1;border:1px solid var(--border);border-radius:7px;padding:6px 8px;font-size:11px;font-family:Consolas,monospace;outline:none;}
+  .dp-row input:focus{border-color:var(--accent);}
+  .dp-row button{flex:0 0 auto;border:none;background:var(--accent);color:#fff;font-size:11px;font-weight:600;border-radius:7px;padding:6px 11px;cursor:pointer;}
+  .dp-row button:disabled{opacity:.6;}
+  .dp-tip{font-size:10px;color:var(--muted);line-height:1.55;margin-bottom:5px;}
+  .dp-list{max-height:270px;overflow:auto;border-top:1px solid var(--border);padding-top:5px;}
+  .dp-item{display:flex;align-items:center;gap:8px;padding:7px 2px;border-bottom:1px solid #f3f4f8;}
+  .dp-item:last-child{border-bottom:none;}
+  .dp-info{flex:1 1 auto;min-width:0;}
+  .dp-path{font-family:Consolas,monospace;font-size:10px;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .dp-meta{font-size:10px;color:var(--muted);margin-top:2px;}
+  .dp-item button{flex:0 0 auto;border:none;background:var(--accent);color:#fff;font-size:10px;font-weight:600;border-radius:6px;padding:5px 10px;cursor:pointer;}
+  .dp-item button.cur{background:#e5e7eb;color:var(--muted);cursor:default;}
+  .dp-empty{font-size:11px;color:var(--muted);padding:12px;text-align:center;line-height:1.6;}
+  .portbox button{border:none;background:var(--accent);color:#fff;font-size:11px;font-weight:600;border-radius:6px;padding:4px 9px;cursor:pointer;}
+  .portbox button:disabled{opacity:.6;}
+  .btn-refresh{border:none;background:var(--accent2);color:#fff;font-size:11px;font-weight:600;border-radius:9px;padding:6px 12px;cursor:pointer;}
+
+  .kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(146px,1fr));gap:9px;margin-bottom:11px;}
+  .kpi{background:var(--card);border:1px solid var(--border);border-top:3px solid var(--accent);border-radius:10px;padding:10px 11px;box-shadow:var(--shadow);}
+  .kpi .label{font-size:10px;color:var(--muted);margin-bottom:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .kpi .value{font-size:19px;font-weight:800;line-height:1.05;}
+  .kpi .foot{font-size:10px;color:var(--muted);margin-top:4px;}
+
+  .grid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px;}
+  .grid>.card{display:flex;flex-direction:column;min-width:0;overflow:hidden;}
+  .card{background:var(--card);border:1px solid var(--border);border-radius:11px;padding:13px;box-shadow:var(--shadow);}
+  .card h2{font-size:13px;margin:0 0 2px;}
+  .card .hint{font-size:10px;color:var(--muted);margin:0 0 10px;}
+  .trend-card{display:flex;flex-direction:column;}
+  .trend-wrap{flex:1 1 auto;min-height:300px;position:relative;}
+  .trend-wrap>svg{position:absolute;inset:0;width:100%;height:100%;display:block;}
+  svg{width:100%;height:auto;display:block;}
+  .legend{display:flex;flex-wrap:wrap;gap:6px 12px;margin-top:8px;font-size:10px;color:var(--muted);}
+  .legend .item{display:flex;align-items:center;gap:5px;}
+  .legend .dot{width:9px;height:9px;border-radius:3px;display:inline-block;}
+
+  table{width:100%;border-collapse:collapse;font-size:11px;}
+  th,td{text-align:left;padding:7px 8px;border-bottom:1px solid var(--border);}
+  th{color:var(--muted);font-weight:600;font-size:10px;}
+  td.num{text-align:right;font-variant-numeric:tabular-nums;}
+  .model-badge{display:inline-block;padding:2px 7px;border-radius:999px;font-size:9px;font-weight:700;color:#fff;}
+  .mini-bar{height:11px;border-radius:4px;overflow:hidden;display:flex;background:#f1f3f9;min-width:90px;}
+  .mini-bar span{height:100%;}
+  .ws-list{display:flex;flex-direction:column;justify-content:space-between;gap:8px;min-height:180px;flex:1 1 auto;}
+  .ws-bar{display:grid;grid-template-columns:118px 1fr 44px 64px;align-items:center;gap:9px;font-size:11px;}
+  .ws-bar .name{color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600;}
+  .ws-bar .track{height:21px;background:#f2f4fa;border-radius:6px;overflow:hidden;}
+  .ws-bar .fill{height:100%;border-radius:6px;transition:width .35s ease;}
+  .ws-bar .pct{text-align:right;color:#4b5563;font-variant-numeric:tabular-nums;font-weight:700;}
+  .ws-bar .val{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;}
+
+  /* 图表细节：趋势悬停提示、卡片层级 */
+  .card{transition:box-shadow .18s ease,border-color .18s ease;}
+  .card:hover{border-color:#dfe4f2;box-shadow:0 2px 8px rgba(16,24,40,.07),0 12px 28px rgba(16,24,40,.07);}
+  .trend-tip{position:absolute;pointer-events:none;background:#111827;color:#fff;font-size:10px;
+    padding:5px 9px;border-radius:7px;transform:translate(-50%,-135%);white-space:nowrap;opacity:0;transition:opacity .12s;z-index:6;}
+  .trend-tip.show{opacity:.96;}
+  table tbody tr{transition:background .12s;}
+  table tbody tr:hover{background:#f8f9fd;}
+  th.nowrap,td.nowrap{white-space:nowrap;}
+
+  .hist{display:flex;align-items:flex-end;gap:6px;height:120px;margin-top:4px;}
+  .hist .col{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:100%;}
+  .hist .col .bar{width:100%;background:linear-gradient(180deg,#0ea5e9,#4f46e5);border-radius:4px 4px 0 0;min-height:2px;}
+  .hist .col .lab{font-size:9px;color:var(--muted);margin-top:3px;white-space:nowrap;}
+  .hist .col .cnt{font-size:9px;color:var(--text);font-weight:700;margin-bottom:2px;}
+
+  #toast{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:#1f2937;color:#fff;padding:9px 16px;border-radius:9px;font-size:12px;opacity:0;transition:opacity .25s;pointer-events:none;z-index:50;}
+  #toast.show{opacity:.96;}
+  .empty{color:var(--muted);font-size:12px;padding:14px;text-align:center;}
+
+  /* 来源筛选 / 多数据源 / 历史会话档案 */
+  .sourcebar{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:10px;}
+  .sourcebar .sb-label{font-size:11px;color:var(--muted);font-weight:700;}
+  .sourcebar .sb-tip{font-size:10px;color:var(--muted);}
+  .src-add{display:flex;gap:6px;margin-top:9px;}
+  .src-add input{flex:1 1 auto;min-width:0;border:1px solid var(--border);border-radius:7px;padding:6px 8px;font-size:11px;font-family:Consolas,monospace;outline:none;}
+  .src-add input:focus{border-color:var(--accent);}
+  .src-add button{flex:0 0 auto;border:none;background:var(--accent);color:#fff;font-size:11px;font-weight:600;border-radius:7px;padding:6px 11px;cursor:pointer;}
+  .src-add button:disabled{opacity:.6;}
+  .src-row{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #f3f4f8;}
+  .src-row:last-child{border-bottom:none;}
+  .src-row .si{flex:1 1 auto;min-width:0;}
+  .src-row .sn{font-size:11px;font-weight:700;}
+  .src-row .sp{font-family:Consolas,monospace;font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .src-row .sm{font-size:10px;color:var(--muted);margin-top:3px;}
+  .src-row button{border:none;border-radius:6px;padding:4px 8px;font-size:10px;font-weight:600;cursor:pointer;white-space:nowrap;}
+  .src-row button.on{background:#e6f7ef;color:#0f9d63;}
+  .src-row button.off{background:#eef1f8;color:var(--muted);}
+  .src-row button.del{background:#feecec;color:#dc2626;}
+  .src-row button:disabled{opacity:.6;}
+  .arch-kpis{display:flex;gap:7px;margin-bottom:10px;flex-wrap:wrap;}
+  .arch-kpis .ak{flex:1 1 88px;background:#f7f8fc;border-radius:8px;padding:7px 9px;}
+  .arch-kpis .ak .l{font-size:10px;color:var(--muted);}
+  .arch-kpis .ak .v{font-size:15px;font-weight:800;line-height:1.35;}
+  .arch-bar{display:flex;align-items:center;gap:7px;font-size:10px;margin-bottom:4px;}
+  .arch-bar .n{width:118px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+  .arch-bar .t{flex:1;height:9px;background:#f1f3f9;border-radius:4px;overflow:hidden;}
+  .arch-bar .f{height:100%;background:linear-gradient(90deg,#8b5cf6,#4f46e5);}
+  .arch-bar .v{width:70px;text-align:right;color:var(--muted);}
+  .arch-list{max-height:220px;overflow:auto;margin-top:9px;border-top:1px solid var(--border);}
+  .arch-list table{font-size:10px;}
+  .arch-list td{padding:5px 6px;}
+  .arch-chips{display:flex;gap:4px;flex-wrap:wrap;padding:2px;margin:0 0 7px;}
+  .arch-chips .chip{font-size:10px;padding:3px 8px;}
+  .arch-src{font-size:10px;color:var(--muted);line-height:1.5;margin:-2px 0 8px;word-break:break-all;}
+  .arch-origin{display:inline-block;padding:1px 6px;border-radius:999px;font-size:9px;font-weight:700;white-space:nowrap;}
+  .arch-origin.archive{background:#f1eaff;color:#7c3aed;}
+  .arch-origin.current{background:#e4f1ff;color:#0369a1;}
+  .arch-origin.both{background:#eef1f8;color:#6b7280;}
+  .arch-foot{font-size:10px;color:var(--muted);padding:5px 2px;}
+  @media(max-width:1000px){.kpis{grid-template-columns:repeat(4,1fr);}.grid{grid-template-columns:1fr;}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>巴迪托肯 Token 消耗看板</h1>
+      <div class="sub" id="subtitle">加载中…</div>
+    </div>
+    <div class="ctrls">
+      <div class="chips" id="rangeChips">
+        <button class="chip active" data-r="0">全部</button>
+        <button class="chip" data-r="1">近1天</button>
+        <button class="chip" data-r="3">近3天</button>
+        <button class="chip" data-r="7">近7天</button>
+        <button class="chip" data-r="30">近30天</button>
+      </div>
+      <div class="toggle" id="autoToggle"><span class="dot"></span>自动刷新</div>
+      <div class="srcbox" title="自定义日志目录，留空则使用默认 ~/.workbuddy/logs">
+        <span style="font-size:10px;color:var(--muted)">数据源</span>
+        <input id="srcInput" placeholder="默认 ~/.workbuddy/logs" />
+        <button id="srcDiscover" class="ghost" title="从根目录搜索发现可用日志目录">搜索</button>
+        <button id="srcBrowse" title="浏览文件夹">浏览</button>
+        <button id="srcBtn">应用</button>
+        <div class="discover-panel" id="discoverPanel" hidden>
+          <div class="dp-head"><span>日志目录搜索发现</span><span class="dp-close" id="dpClose" title="关闭">×</span></div>
+          <div class="dp-row">
+            <input id="dpRoot" placeholder="搜索根目录，留空 = 用户目录及常见位置" />
+            <button id="dpGo">开始搜索</button>
+          </div>
+          <div class="dp-tip">从根目录向下最多 5 层，识别含 Token 记录的日志目录；单次上限 8 秒。扫整个磁盘时建议填更精确的根目录。</div>
+          <div class="dp-tip" id="dpCur">当前数据源：—</div>
+          <div class="dp-tip" id="dpStat">点击「开始搜索」列出可用数据源</div>
+          <div class="dp-list" id="dpList"><div class="dp-empty">尚未搜索</div></div>
+        </div>
+      </div>
+      <div class="portbox">
+        <span style="font-size:10px;color:var(--muted)">端口</span>
+        <input id="portInput" />
+        <button id="portBtn">更换</button>
+      </div>
+      <button class="btn-refresh" id="refreshBtn">刷新数据</button>
+    </div>
+  </header>
+
+  <div class="sourcebar">
+    <span class="sb-label">查看来源</span>
+    <div class="chips" id="sourceChips"></div>
+    <span class="sb-tip" id="sourceTip">加载中…</span>
+  </div>
+
+  <section class="kpis" id="kpis"></section>
+
+  <section class="grid">
+    <div class="card">
+      <h2>工作空间活跃分布</h2>
+      <p class="hint">按工作空间汇总的 Token 消耗（含缓存读，与 CodeBuddy 界面口径一致；条形按平方根缩放，右侧为占比）</p>
+      <div id="wsList"></div>
+    </div>
+    <div class="card">
+      <h2>各模型 Token 消耗</h2>
+      <p class="hint" id="hintModel">按模型汇总的 Token 消耗（input+output，含缓存读）</p>
+      <svg id="chartModel" viewBox="0 0 560 240" role="img"></svg>
+      <div class="legend" id="legendModel"></div>
+    </div>
+    <div class="card">
+      <h2>每小时活跃分布</h2>
+      <p class="hint">按 24 个时段归并的 Token 消耗（含缓存读），橙线为 24 格均值</p>
+      <svg id="chartHour" viewBox="0 0 560 240" role="img"></svg>
+      <div class="legend" id="legendHour"></div>
+    </div>
+    <div class="card">
+      <h2>每日模型用量比例</h2>
+      <p class="hint">各日期按模型堆叠的 Token 消耗构成（含缓存读）</p>
+      <svg id="chartDateModel" viewBox="0 0 560 240" role="img"></svg>
+      <div class="legend" id="legendDateModel"></div>
+    </div>
+  </section>
+
+  <section class="grid" style="grid-template-columns:1fr;">
+    <div class="card trend-card">
+      <h2>每日 Token 消耗趋势</h2>
+      <p class="hint" id="trendHint">按所选日期范围展示每日 Token 消耗（input+output，含缓存读）；无消耗日记为 0</p>
+      <div class="trend-wrap" id="trendWrap"><svg id="chartDate" viewBox="0 0 1180 300" role="img"></svg><div class="trend-tip" id="trendTip"></div></div>
+    </div>
+  </section>
+
+</div>
+<div id="toast"></div>
+
+<script>
+const SVG_NS="http://www.w3.org/2000/svg";
+function svgEl(t,a){const e=document.createElementNS(SVG_NS,t);for(const k in(a||{}))e.setAttribute(k,a[k]);return e;}
+function clear(n){while(n.firstChild)n.removeChild(n.firstChild);}
+function nfmt(n){return Math.round(n).toLocaleString("en-US");}
+function tcompact(n){if(n>=1e8)return(n/1e8).toFixed(2)+"亿";if(n>=1e4)return(n/1e4).toFixed(1)+"万";return String(Math.round(n));}
+const MODEL_PALETTE=["#4f46e5","#0ea5e9","#f59e0b","#10b981","#ec4899","#8b5cf6","#ef4444","#14b8a6"];
+
+let RAW=null,RANGE=0,AUTO=false,AUTO_TIMER=null,SOURCE="all",ARCHIVE=null,ARCHIVE_FILTER="all";
+// 同一模型在所有图表/表格里颜色固定，避免换个图就换色
+let MODEL_COLOR={};
+function buildModelColors(){
+  MODEL_COLOR={};
+  ((RAW&&RAW.byModel)||[]).forEach((m,i)=>{MODEL_COLOR[m.model]=MODEL_PALETTE[i%MODEL_PALETTE.length];});
+}
+function mcolor(name){
+  if(MODEL_COLOR[name])return MODEL_COLOR[name];
+  return "#94a3b8";
+}
+
+// ---------- KPI ----------
+function renderKPIs(t){
+  const cached=t.cached||0, total=t.total||0;
+  const cachePct=total>0?(cached/total*100).toFixed(1)+"%":"0%";
+  const cards=[
+    {label:"总计 TOKEN",value:tcompact(t.total),foot:nfmt(t.total)+" 含缓存读"},
+    {label:"日均 (活跃天)",value:tcompact(t.total/Math.max(RAW.activeDays.length,1)),foot:(RAW.activeDays.length)+" 天"},
+    {label:"会话数",value:t.sessions,foot:"按会话去重"},
+    {label:"轮次 (请求)",value:nfmt(t.requests),foot:"模型调用次数"},
+    {label:"模型数",value:t.models,foot:RAW.byModel.map(m=>m.model).join("、").slice(0,26)||"—"},
+    {label:"输入/输出比",value:t.inputOutputRatio+":1",foot:"prompt / completion"},
+    {label:"缓存读占比",value:cachePct,foot:"其中缓存读 "+tcompact(cached)},
+    {label:"预估金额(估算)",value:"¥"+t.estCost.toFixed(1),foot:"按示意单价"},
+  ];
+  const root=document.getElementById("kpis");root.innerHTML="";
+  cards.forEach((c,i)=>{const d=document.createElement("div");d.className="kpi";
+    if(i===cards.length-1)d.style.borderTopColor="#f59e0b";
+    d.innerHTML=`<div class="label">${c.label}</div><div class="value">${c.value}</div><div class="foot">${c.foot}</div>`;root.appendChild(d);});
+}
+
+// ---------- 工作空间：占比条（含百分比、色阶随排名） ----------
+function renderWorkspace(){
+  const ws=RAW.byWorkspace.slice().sort((a,b)=>b.total-a.total).slice(0,8);
+  const root=document.getElementById("wsList");
+  if(!ws.length){root.className="";root.innerHTML='<div class="empty">暂无数据</div>';return;}
+  const max=ws[0].total||1, all=Math.max(RAW.totals.total,1);
+  root.className="ws-list";root.innerHTML="";
+  ws.forEach((w,i)=>{
+    const pctv=Math.max(Math.sqrt(w.total/max)*100,w.total>0?4:0);
+    const c=`hsl(243 62% ${44+i*4}%)`;
+    const share=w.total/all*100;
+    const d=document.createElement("div");d.className="ws-bar";
+    d.innerHTML=`<div class="name" title="${esc(w.workspace)}">${esc(w.workspace)}</div>
+      <div class="track" title="${esc(w.workspace)} · ${nfmt(w.total)} tokens"><div class="fill" style="width:${pctv}%;background:${c}"></div></div>
+      <div class="pct">${share>=0.1?share.toFixed(1):share.toFixed(2)}%</div>
+      <div class="val">${tcompact(w.total)}</div>`;
+    root.appendChild(d);
+  });
+}
+
+// ---------- 模型条形：横向排名、份额标注、跨量级自动对数 ----------
+function renderModelBars(){
+  const svg=document.getElementById("chartModel");clear(svg);
+  const all=RAW.byModel.slice().sort((a,b)=>b.total-a.total);
+  const data=all.slice(0,7);
+  const rest=all.slice(7).reduce((s,d)=>s+d.total,0);
+  if(rest>0)data.push({model:`其他 ${all.length-7} 项`,total:rest});
+  const hint=document.getElementById("hintModel");
+  const lm=document.getElementById("legendModel");if(lm)lm.innerHTML="";
+  const W=560,H=240,padT=6,padB=6;
+  if(!data.length){
+    if(hint)hint.textContent="按模型汇总的 Token 消耗（input+output，含缓存读）";
+    const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":13});t.textContent="暂无数据";svg.appendChild(t);return;
+  }
+  const nameW=150,valW=104,barX=nameW+10,barMax=W-barX-valW;
+  const rowH=(H-padT-padB)/data.length,bh=Math.min(rowH*0.5,18);
+  const sum=all.reduce((s,d)=>s+d.total,0)||1;
+  const max=Math.max(...data.map(d=>d.total),1);
+  const minPos=Math.min(...data.filter(d=>d.total>0).map(d=>d.total),max);
+  const useLog=data.length>2&&max/minPos>60;
+  const sc=v=>useLog?Math.log10(1+v)/Math.log10(1+max):v/max;
+  if(hint)hint.textContent="按模型汇总的 Token 消耗（input+output，含缓存读）"+(useLog?" · 横轴为对数刻度":"");
+  data.forEach((d,i)=>{
+    const cy=padT+rowH*i+rowH/2,c=mcolor(d.model),share=d.total/sum*100;
+    const nm=svgEl("text",{x:nameW,y:cy+3.5,"text-anchor":"end","font-size":9.5,fill:"#374151"});
+    nm.textContent=d.model.length>22?d.model.slice(0,21)+"…":d.model;
+    nm.appendChild(svgEl("title",{})).textContent=d.model;
+    svg.appendChild(nm);
+    svg.appendChild(svgEl("rect",{x:barX,y:cy-bh/2,width:barMax,height:bh,rx:bh/2,fill:"#f2f4fa"}));
+    const bw=d.total>0?Math.max(barMax*sc(d.total),bh):0;
+    const bar=svgEl("rect",{x:barX,y:cy-bh/2,width:Math.max(bw,2),height:bh,rx:bh/2,fill:c});
+    bar.appendChild(svgEl("title",{})).textContent=`${d.model}\n${nfmt(d.total)} tokens · ${share.toFixed(2)}%`;
+    svg.appendChild(bar);
+    const v=svgEl("text",{x:W-2,y:cy-1,"text-anchor":"end","font-size":9.5,"font-weight":800,fill:"#111827"});
+    v.textContent=tcompact(d.total);svg.appendChild(v);
+    const sh=svgEl("text",{x:W-2,y:cy+10,"text-anchor":"end","font-size":8.5,fill:"#9ca3af"});
+    sh.textContent=(share>=10?share.toFixed(1):share.toFixed(2))+"%";svg.appendChild(sh);
+  });
+}
+
+// ---------- 每小时柱状：峰值高亮 + 日均参考线 ----------
+function renderHour(){
+  const svg=document.getElementById("chartHour");clear(svg);
+  const data=RAW.byHour||[];
+  const W=560,H=240,padL=44,padR=12,padT=18,padB=30;
+  const iW=W-padL-padR,iH=H-padT-padB;
+  const lh=document.getElementById("legendHour");
+  if(!data.length){
+    const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":13});t.textContent="暂无数据";svg.appendChild(t);
+    if(lh)lh.innerHTML="";return;
+  }
+  const sum=data.reduce((s,d)=>s+d.total,0),avg=sum/Math.max(data.length,1);
+  const max=Math.max(...data.map(d=>d.total),1);
+  let peak=0;data.forEach((d,i)=>{if(d.total>data[peak].total)peak=i;});
+  const yAt=v=>padT+iH-v/max*iH;
+  for(let i=0;i<=4;i++){const v=max*i/4,y=yAt(v);
+    svg.appendChild(svgEl("line",{x1:padL,y1:y,x2:W-padR,y2:y,stroke:"#eef0f5"}));
+    const tt=svgEl("text",{x:padL-7,y:y+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});tt.textContent=tcompact(v);svg.appendChild(tt);}
+  const slot=iW/24,bw=Math.min(slot*0.62,17);
+  // 时段均值虚线：24 个格子（10 天累计）的平均，不是"每天该小时平均"
+  if(avg>0){
+    const avgLine=svgEl("line",{x1:padL,y1:yAt(avg),x2:W-padR,y2:yAt(avg),stroke:"#f59e0b","stroke-width":1,"stroke-dasharray":"4 3",opacity:.75});
+    avgLine.appendChild(svgEl("title",{})).textContent=`时段均值 ${tcompact(avg)}\n= 10 天合计 ${tcompact(sum)} ÷ 24 个时段\n（若按每天该小时平均，需再÷10 天 ≈ ${tcompact(avg/10)}）`;
+    svg.appendChild(avgLine);
+    const at=svgEl("text",{x:W-padR,y:yAt(avg)-5,"text-anchor":"end","font-size":8.5,fill:"#b45309","font-weight":700});
+    at.textContent="时段均值 "+tcompact(avg);svg.appendChild(at);
+  }
+  data.forEach((d,i)=>{
+    const cx=padL+slot*i+slot/2,h=d.total/max*iH,y=padT+iH-h;
+    const isPeak=i===peak&&d.total>0;
+    const c=isPeak?"#f59e0b":"#4f46e5";
+    const r=svgEl("rect",{x:cx-bw/2,y,width:bw,height:Math.max(h,1),rx:3,fill:c,opacity:isPeak?1:.9});
+    r.appendChild(svgEl("title",{})).textContent=`${i} 时 · ${nfmt(d.total)} tokens（占全天 ${(d.total/Math.max(sum,1)*100).toFixed(1)}%）`;
+    svg.appendChild(r);
+    if(isPeak&&h>14){
+      const v=svgEl("text",{x:cx,y:y-5,"text-anchor":"middle","font-size":9,"font-weight":800,fill:"#b45309"});
+      v.textContent=tcompact(d.total);svg.appendChild(v);
+    }
+    if(i%3===0){
+      const lab=svgEl("text",{x:cx,y:H-padB+14,"text-anchor":"middle","font-size":8.5,fill:"#9ca3af"});
+      lab.textContent=i+":00";svg.appendChild(lab);
+    }
+  });
+  svg.appendChild(svgEl("line",{x1:padL,y1:padT+iH,x2:W-padR,y2:padT+iH,stroke:"#cbd5e1"}));
+  if(lh)lh.innerHTML=`<div class="item"><span class="dot" style="background:#4f46e5"></span>按小时消耗</div>`
+    +(data[peak].total>0?`<div class="item"><span class="dot" style="background:#f59e0b"></span>峰值 ${peak}:00</div>`:"")
+    +`<div class="item"><span class="dot" style="background:#f59e0b;height:2px;border-radius:0"></span>时段均值线</div>`;
+}
+
+// ---------- 每日模型堆叠：圆角柱 + 白色分隔，颜色全局统一 ----------
+function renderDateModel(){
+  const svg=document.getElementById("chartDateModel");clear(svg);
+  const dates=(RAW.byDate||[]).map(d=>d.date);
+  const W=560,H=240,padL=44,padR=12,padT=34,padB=40,iW=W-padL-padR,iH=H-padT-padB;
+  const byDateModel=RAW.byDateModel||{};
+  const ld=document.getElementById("legendDateModel");
+  const present=new Set();
+  dates.forEach(dt=>{const dm=byDateModel[dt]||{};for(const m in dm)if(dm[m]>0)present.add(m);});
+  const models=(RAW.byModel||[]).map(m=>m.model).filter(m=>present.has(m));
+  if(!dates.length){
+    const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":13});t.textContent="暂无数据";svg.appendChild(t);
+    if(ld)ld.innerHTML="";return;
+  }
+  const dateTotal={};RAW.byDate.forEach(d=>dateTotal[d.date]=d.total);
+  const max=Math.max(...dates.map(d=>dateTotal[d]),1);
+  const slot=iW/dates.length,bw=Math.min(slot*0.6,46);
+  for(let i=0;i<=4;i++){const v=max*i/4,y=padT+iH-v/max*iH;
+    svg.appendChild(svgEl("line",{x1:padL,y1:y,x2:W-padR,y2:y,stroke:"#eef0f5"}));
+    const tt=svgEl("text",{x:padL-7,y:y+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});tt.textContent=tcompact(v);svg.appendChild(tt);}
+  const defs=svgEl("defs");svg.appendChild(defs);
+  dates.forEach((dt,di)=>{
+    const cx=padL+slot*di+slot/2,x=cx-bw/2;
+    const totalH=Math.max(dateTotal[dt]/max*iH,1),top=padT+iH-totalH;
+    const cid=`dmClip${di}`;
+    const clip=svgEl("clipPath",{id:cid});
+    clip.appendChild(svgEl("rect",{x,y:top,width:bw,height:totalH,rx:Math.min(4,bw/4)}));
+    defs.appendChild(clip);
+    let yBase=padT+iH;
+    const dm=byDateModel[dt]||{};
+    models.forEach(m=>{
+      const v=dm[m]||0;if(!v)return;
+      const h=v/max*iH,drawnH=Math.max(h,0.7),y=yBase-drawnH;
+      const r=svgEl("rect",{x,y,width:bw,height:drawnH,fill:mcolor(m),"clip-path":`url(#${cid})`,stroke:"#fff","stroke-width":0.9});
+      r.appendChild(svgEl("title",{})).textContent=`${dt} · ${m}\n${nfmt(v)} tokens（占当日 ${(v/Math.max(dateTotal[dt],1)*100).toFixed(1)}%）`;
+      svg.appendChild(r);yBase=y;
+    });
+    const tl=svgEl("text",{x:cx,y:Math.max(top-7,padT-18),"text-anchor":"middle","font-size":9,"font-weight":800,fill:"#374151"});
+    tl.textContent=tcompact(dateTotal[dt]);svg.appendChild(tl);
+    const lab=svgEl("text",{x:cx,y:H-padB+15,"text-anchor":"middle","font-size":9,fill:"#6b7280"});
+    lab.textContent=dt.slice(5);svg.appendChild(lab);
+  });
+  svg.appendChild(svgEl("line",{x1:padL,y1:padT+iH,x2:W-padR,y2:padT+iH,stroke:"#cbd5e1"}));
+  const zl=svgEl("text",{x:padL-7,y:padT+iH+4,"text-anchor":"end","font-size":9,fill:"#9ca3af"});zl.textContent="0";svg.appendChild(zl);
+  if(ld){ld.innerHTML="";
+    models.forEach(m=>{const it=document.createElement("div");it.className="item";
+      it.innerHTML=`<span class="dot" style="background:${mcolor(m)}"></span>${m}`;ld.appendChild(it);});}
+}
+
+// ---------- 每日趋势：渐变面积 + 日均线 + 峰值标注 + 悬停指示 ----------
+// 生成连续日期序列：按 dateFrom~dateTo 每天一个点，无数据日为 0。
+// 这样趋势图 X 轴严格对应所选日期范围，不会因空白日跳变。
+function denseDateSeries(){
+  const raw=RAW.byDate||[];
+  if(!raw.length)return raw;
+  const src=RAW.sources||{};
+  const start=src.dateFrom||raw[0].date, end=src.dateTo||raw[raw.length-1].date;
+  const val={};raw.forEach(d=>val[d.date]=d.total);
+  const out=[];
+  const s=new Date(start+"T00:00:00"), e=new Date(end+"T00:00:00");
+  if(isNaN(s.getTime())||isNaN(e.getTime())||s>e)return raw;
+  for(let d=new Date(s);d<=e;d.setDate(d.getDate()+1)){
+    const key=d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");
+    out.push({date:key,total:val[key]||0});
+  }
+  return out.length?out:raw;
+}
+function renderDateTrend(){
+  const svg=document.getElementById("chartDate");clear(svg);
+  const wrap=document.getElementById("trendWrap");
+  const tip=document.getElementById("trendTip");
+  const W=Math.max(Math.round((wrap&&wrap.clientWidth)||0)||1180,320);
+  const H=Math.max(Math.round((wrap&&wrap.clientHeight)||0)||240,200);
+  svg.setAttribute("viewBox",`0 0 ${W} ${H}`);
+  const padL=52,padR=20,padT=26,padB=30,iW=W-padL-padR,iH=H-padT-padB;
+  // 按所选日期范围补齐连续日历：无消耗的日期补 0，让趋势严格对应日期选择，
+  // 而不是跳过空白日期导致 X 轴日期跳变（如 12-10 直接到 12-13）。
+  const data=denseDateSeries();
+  const th=document.getElementById("trendHint");
+  if(th){
+    const rangeLbl=((RAW.sources||{}).rangeDays||0)>0?("近"+RAW.sources.rangeDays+"天"):"全部";
+    th.textContent=`${rangeLbl} · ${data.length} 天（${data[0]?data[0].date:"—"} ~ ${data.length?data[data.length-1].date:"—"}）每日 Token 消耗（input+output，含缓存读）；无消耗日记为 0`;
+  }
+  if(!data.length){
+    const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":14});t.textContent="暂无数据";svg.appendChild(t);
+    if(tip)tip.classList.remove("show");return;
+  }
+  const max=Math.max(...data.map(d=>d.total),1);
+  const sum=data.reduce((s,d)=>s+d.total,0),avg=sum/data.length;
+  const xAt=i=>padL+(data.length===1?iW/2:iW*i/(data.length-1));
+  const yAt=v=>padT+iH-v/max*iH;
+  for(let i=0;i<=4;i++){const v=max*i/4,y=yAt(v);
+    svg.appendChild(svgEl("line",{x1:padL,y1:y,x2:W-padR,y2:y,stroke:"#eef0f5"}));
+    const tt=svgEl("text",{x:padL-8,y:y+4,"text-anchor":"end","font-size":10,fill:"#9ca3af"});tt.textContent=tcompact(v);svg.appendChild(tt);}
+  // 渐变填充
+  const defs=svgEl("defs");svg.appendChild(defs);
+  const gid="trendGrad";
+  const lg=svgEl("linearGradient",{id:gid,x1:0,y1:0,x2:0,y2:1});
+  lg.appendChild(svgEl("stop",{offset:"0%","stop-color":"#4f46e5","stop-opacity":.26}));
+  lg.appendChild(svgEl("stop",{offset:"100%","stop-color":"#4f46e5","stop-opacity":.02}));
+  defs.appendChild(lg);
+  let dP="";data.forEach((d,i)=>{const x=xAt(i),y=yAt(d.total);dP+=(i===0?"M":"L")+` ${x} ${y} `;});
+  const aP=dP+`L ${xAt(data.length-1)} ${padT+iH} L ${xAt(0)} ${padT+iH} Z`;
+  svg.appendChild(svgEl("path",{d:aP,fill:`url(#${gid})`}));
+  svg.appendChild(svgEl("path",{d:dP,fill:"none",stroke:"#4f46e5","stroke-width":2.5,"stroke-linejoin":"round","stroke-linecap":"round"}));
+  // 日均虚线
+  if(avg>0){
+    svg.appendChild(svgEl("line",{x1:padL,y1:yAt(avg),x2:W-padR,y2:yAt(avg),stroke:"#f59e0b","stroke-width":1,"stroke-dasharray":"5 4",opacity:.8}));
+    const at=svgEl("text",{x:W-padR-2,y:yAt(avg)-6,"text-anchor":"end","font-size":9.5,fill:"#b45309","font-weight":700});
+    at.textContent="日均 "+tcompact(avg);svg.appendChild(at);
+  }
+  // 峰值标注（放在点位右侧，避免和顶轴/折线打架）
+  let pi=0;data.forEach((d,i)=>{if(d.total>data[pi].total)pi=i;});
+  const px=xAt(pi),py=yAt(data[pi].total);
+  svg.appendChild(svgEl("circle",{cx:px,cy:py,r:7,fill:"#f59e0b",opacity:.18}));
+  const right=px<W*0.7;
+  const pt=svgEl("text",{x:right?px+9:px-9,y:py-12,"text-anchor":right?"start":"end","font-size":9.5,"font-weight":800,fill:"#b45309"});
+  pt.textContent="峰值 "+tcompact(data[pi].total);svg.appendChild(pt);
+  // 悬停指示器
+  const cross=svgEl("line",{x1:0,y1:padT,x2:0,y2:padT+iH,stroke:"#c7d2fe","stroke-width":1,"stroke-dasharray":"3 3"});
+  cross.style.display="none";svg.appendChild(cross);
+  const hoverDot=svgEl("circle",{cx:0,cy:0,r:5,fill:"#4f46e5",stroke:"#fff","stroke-width":2});
+  hoverDot.style.display="none";svg.appendChild(hoverDot);
+  data.forEach((d,i)=>{
+    const x=xAt(i),y=yAt(d.total);
+    const c=svgEl("circle",{cx:x,cy:y,r:3.2,fill:"#4f46e5",stroke:"#fff","stroke-width":1.4});
+    c.appendChild(svgEl("title",{})).textContent=`${d.date}\n${nfmt(d.total)} tokens`;
+    svg.appendChild(c);
+    if(i%Math.ceil(data.length/12)===0||i===data.length-1){
+      const anchor=i===0?"start":(i===data.length-1?"end":"middle");
+      const t=svgEl("text",{x,y:padT+iH+16,"text-anchor":anchor,"font-size":9,fill:"#9ca3af"});
+      t.textContent=d.date.slice(5);svg.appendChild(t);
+    }
+  });
+  svg.appendChild(svgEl("line",{x1:padL,y1:padT+iH,x2:W-padR,y2:padT+iH,stroke:"#d1d5db"}));
+  // 悬停读数
+  svg.onmousemove=e=>{
+    const r=svg.getBoundingClientRect();
+    if(!r.width)return;
+    const x=(e.clientX-r.left)*(W/r.width);
+    const step=data.length>1?iW/(data.length-1):0;
+    let idx=step?Math.round((x-padL)/step):0;
+    idx=Math.max(0,Math.min(data.length-1,idx));
+    const d=data[idx],hx=xAt(idx),hy=yAt(d.total);
+    cross.setAttribute("x1",hx);cross.setAttribute("x2",hx);cross.style.display="";
+    hoverDot.setAttribute("cx",hx);hoverDot.setAttribute("cy",hy);hoverDot.style.display="";
+    if(tip){
+      tip.innerHTML=`<b>${d.date}</b> · ${tcompact(d.total)}（${nfmt(d.total)}）`;
+      tip.classList.add("show");
+      const left=Math.min(Math.max(hx*(r.width/W),70),r.width-70);
+      tip.style.left=left+"px";tip.style.top=(hy*(r.height/H))+"px";
+    }
+  };
+  svg.onmouseleave=()=>{
+    cross.style.display="none";hoverDot.style.display="none";
+    if(tip)tip.classList.remove("show");
+  };
+}
+
+function render(){
+  if(!RAW)return;
+  const t=RAW.totals;
+  const src=(RAW.sources.logsDir||"").replace(/^C:\\\\Users\\\\\\d+\\\\.workbuddy/,"~/.workbuddy");
+  document.getElementById("subtitle").textContent=
+    `数据源 ${RAW.sources.logFiles} 个日志文件 / ${RAW.sources.count||1} 个来源 · ${src} · 生成于 ${RAW.generatedAt} · 总计 ${tcompact(t.total)} tokens · 会话 ${t.sessions}`;
+  renderSourceChips();
+  buildModelColors();
+  renderKPIs(t);
+  renderWorkspace();
+  renderModelBars();
+  renderHour();
+  renderDateModel();
+  renderDateTrend();   // 趋势图独占整行，按容器真实宽高绘制
+}
+
+// 卡片高度由右侧表格行数决定；容器尺寸变化时按新高度重绘，保证底部始终对齐
+function setupTrendResize(){
+  const wrap=document.getElementById("trendWrap");
+  if(!wrap)return;
+  if(typeof ResizeObserver!=="undefined"){
+    let tid=null;
+    new ResizeObserver(()=>{clearTimeout(tid);tid=setTimeout(()=>{if(RAW)renderDateTrend();},60);}).observe(wrap);
+  }else if(window.addEventListener){
+    window.addEventListener("resize",()=>{if(RAW)renderDateTrend();});
+  }
+}
+
+// ---------- 多数据源：合并统计 / 分别查看 ----------
+function renderSourceChips(){
+  const box=document.getElementById("sourceChips");if(!box||!RAW)return;
+  const list=(RAW.sources&&RAW.sources.list)||[];
+  let html=`<button class="chip${SOURCE==="all"?" active":""}" data-s="all">全部合并</button>`;
+  list.forEach(s=>{html+=`<button class="chip${SOURCE===s.id?" active":""}" data-s="${esc(s.id)}" title="${esc(s.dir)}">${esc(s.name)}</button>`;});
+  box.innerHTML=html;
+  const tip=document.getElementById("sourceTip");
+  if(tip)tip.textContent=SOURCE==="all"
+    ?`当前合并统计 ${list.length} 个数据源（${RAW.sources.logFiles} 个日志文件）`
+      +`${RAW.sources.dateFrom?` · 覆盖 ${RAW.sources.dateFrom} ~ ${RAW.sources.dateTo}（${RAW.sources.days} 天）`:""}`
+    :`当前仅查看「${(list.find(s=>s.id===SOURCE)||{}).name||SOURCE}」，点「全部合并」回到汇总`;
+}
+
+function renderSources(){
+  const root=document.getElementById("sourceList");if(!root||!RAW)return;
+  const list=(RAW.sources&&RAW.sources.list)||[];
+  const stat={};(RAW.bySource||[]).forEach(s=>{stat[s.id]=s;});
+  if(!list.length){root.innerHTML='<div class="empty">暂无数据源</div>';return;}
+  let html="";
+  list.forEach(m=>{
+    const s=stat[m.id]||{name:m.name,dir:m.dir,primary:m.primary,enabled:m.enabled,
+      logFiles:0,total:0,requests:0,sessions:0,dateFrom:"",dateTo:""};
+    html+=`<div class="src-row"><div class="si">
+      <div class="sn">${esc(s.name)}${s.primary?' <span style="color:#4f46e5;font-size:10px">主源</span>':''}</div>
+      <div class="sp" title="${esc(s.dir)}">${esc(s.dir)}</div>
+      <div class="sm">${s.logFiles} 个日志${s.archivedFiles?`（含 ${s.archivedFiles} 个已归档）`:""} · ${tcompact(s.total)} tokens（含缓存${s.cached?`，其中缓存读 ${tcompact(s.cached)}`:""}） · ${nfmt(s.requests)} 次（${esc(s.metric||"逐请求")}）· ${s.sessions} 会话`
+      +(s.dateFrom?` · ${esc(s.dateFrom)} ~ ${esc(s.dateTo)}${s.days?"（"+s.days+" 天）":""}`:" · 无 Token 明细（文件仍保留）")
+      +`</div></div>`
+      +(s.primary
+        ?`<span style="font-size:10px;color:var(--muted);white-space:nowrap">默认</span>`
+        :`<button class="${s.enabled?"on":"off"}" data-act="toggle" data-id="${esc(m.id)}">${s.enabled?"启用中":"已停用"}</button>
+          <button class="del" data-act="remove" data-id="${esc(m.id)}">移除</button>`)
+      +`</div>`;
+  });
+  root.innerHTML=html;
+}
+
+function setupSources(){
+  const box=document.getElementById("sourceChips");
+  if(box)box.addEventListener("click",e=>{
+    const b=e.target.closest(".chip");if(!b)return;
+    SOURCE=b.dataset.s||"all";renderSourceChips();load();
+  });
+  const root=document.getElementById("sourceList");
+  if(root)root.addEventListener("click",async e=>{
+    const b=e.target.closest("button[data-act]");if(!b)return;
+    const act=b.dataset.act,id=b.dataset.id;
+    b.disabled=true;
+    try{
+      const r=await fetch("/api/sources",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action:act,id:id})});
+      const j=await r.json();
+      if(j.ok){
+        // 移除后若当前筛选指向已不存在的源，回退到全部合并，避免页面全空
+        if(act==="remove"){
+          const ids=(j.items||[]).map(s=>s.id);
+          if(SOURCE!=="all"&&ids.indexOf(SOURCE)<0)SOURCE="all";
+        }
+        toast(act==="remove"?"已移除附加数据源":"已切换启用状态");
+        await load();renderSourceChips();
+      }
+      else toast("失败: "+(j.error||""));
+    }catch(err){toast("请求失败: "+err.message);}finally{b.disabled=false;}
+  });
+  const addBtn=document.getElementById("addSrcBtn");
+  if(addBtn)addBtn.addEventListener("click",async()=>{
+    const inp=document.getElementById("addSrcInput");
+    const d=((inp&&inp.value)||"").trim();
+    if(!d){toast("请填写附加数据源目录");return;}
+    addBtn.disabled=true;
+    try{
+      const r=await fetch("/api/sources",{method:"POST",headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({action:"add",dir:d})});
+      const j=await r.json();
+      if(j.ok){if(inp)inp.value="";toast("已添加为附加源，正在合并扫描…");await load();}
+      else toast("失败: "+(j.error||""));
+    }catch(err){toast("请求失败: "+err.message);}finally{addBtn.disabled=false;}
+  });
+}
+
+// ---------- 会话档案 · 上下文占用（多会话库合并；非 Token 消耗，不并入总量）----------
+const ARCHIVE_ORIGIN={archive:{label:"备份",cls:"archive"},
+                      current:{label:"当前",cls:"current"},
+                      both:{label:"两库都有",cls:"both"}};
+async function loadArchive(){
+  for(let attempt=0;attempt<2;attempt++){
+    try{const r=await fetchWithTimeout("/api/archive",20000);ARCHIVE=await r.json();renderArchive();return;}
+    catch(e){if(attempt<2){await new Promise(res=>setTimeout(res,500));}
+      else{const n=document.getElementById("archiveNote");if(n)n.textContent="会话库读取失败";}}
+  }
+}
+function setupArchive(){
+  const box=document.getElementById("archiveBody");if(!box)return;
+  box.addEventListener("click",e=>{
+    const b=e.target.closest("[data-af]");if(!b)return;
+    ARCHIVE_FILTER=b.dataset.af||"all";renderArchive();
+  });
+}
+function renderArchive(){
+  const box=document.getElementById("archiveBody");if(!box||!ARCHIVE)return;
+  const note=document.getElementById("archiveNote");
+  if(!ARCHIVE.ok){if(note)note.textContent="未检测到会话数据库";
+    box.innerHTML=`<div class="empty">${esc(ARCHIVE.error||"未找到会话数据库")}</div>`;return;}
+  if(note)note.textContent=ARCHIVE.note;
+  const all=ARCHIVE.items||[],counts=ARCHIVE.counts||{};
+  const byDate=ARCHIVE.byDate||[],models=(ARCHIVE.byModel||[]).slice(0,6);
+  const max=models.length?models[0].used:1;
+  const srcs=(ARCHIVE.sources||[]).map(s=>`${esc(s.name)} ${s.sessions} 会话`).join(" · ");
+  let html=`<div class="arch-kpis">
+    <div class="ak"><div class="l">会话总数</div><div class="v">${ARCHIVE.sessions}</div></div>
+    <div class="ak"><div class="l">有占用记录</div><div class="v">${ARCHIVE.usageRows}</div></div>
+    <div class="ak"><div class="l">上下文占用合计</div><div class="v">${tcompact(ARCHIVE.contextUsed)}</div></div>
+    <div class="ak"><div class="l">时间跨度</div><div class="v" style="font-size:11px">${esc((byDate[0]||{}).date||"—")} ~ ${esc((byDate[byDate.length-1]||{}).date||"—")}</div></div>
+  </div><div class="arch-src">${srcs||"—"} · 按会话 ID 去重：备份独有 ${counts.archive||0} · 当前新增 ${counts.current||0} · 两库都有 ${counts.both||0}</div>
+  <div style="font-size:10px;color:var(--muted);margin-bottom:5px">按模型分布（上下文占用，非消耗量）</div>`;
+  models.forEach(m=>{html+=`<div class="arch-bar"><div class="n">${esc(m.model)}</div>
+    <div class="t"><div class="f" style="width:${Math.max(2,m.used/max*100)}%"></div></div>
+    <div class="v">${tcompact(m.used)}</div></div>`;});
+  const chips=[["all","全部",all.length],["archive","备份独有",counts.archive||0],
+               ["current","当前新增",counts.current||0],["both","两库都有",counts.both||0]];
+  html+=`<div class="chips arch-chips">`+chips.map(c=>
+    `<button class="chip${ARCHIVE_FILTER===c[0]?" active":""}" data-af="${c[0]}">${c[1]} ${c[2]}</button>`).join("")+`</div>`;
+  const list=ARCHIVE_FILTER==="all"?all:all.filter(it=>it.origin===ARCHIVE_FILTER);
+  html+=`<div class="arch-list"><table><thead><tr><th>日期</th><th>会话</th><th>模型</th><th>工作空间</th><th>来源</th><th class="num">占用</th></tr></thead><tbody>`;
+  if(!list.length)html+=`<tr><td colspan="6"><div class="empty">该筛选下暂无会话</div></td></tr>`;
+  list.slice(0,300).forEach(it=>{
+    const o=ARCHIVE_ORIGIN[it.origin]||{label:it.originLabel||"—",cls:"both"};
+    html+=`<tr><td style="color:var(--muted);font-size:10px">${esc(it.date)}</td>
+      <td title="${esc(it.title)}" style="max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(it.title)}</td>
+      <td><span class="model-badge" style="background:#8b5cf6">${esc(it.model)}</span></td>
+      <td style="color:var(--muted)">${esc(it.workspace)}</td>
+      <td><span class="arch-origin ${o.cls}">${esc(o.label)}</span></td>
+      <td class="num">${it.used?nfmt(it.used):"—"}</td></tr>`;});
+  html+=`</tbody></table></div><div class="arch-foot">显示 ${list.length} / ${all.length} 条 · 按日期倒序，可滚动</div>`;
+  box.innerHTML=html;
+}
+
+// ---------- 端口 ----------
+function toast(m){const t=document.getElementById("toast");t.textContent=m;t.classList.add("show");setTimeout(()=>t.classList.remove("show"),2200);}
+function setupPort(){
+  const inp=document.getElementById("portInput");inp.value=location.port||"80";
+  document.getElementById("portBtn").addEventListener("click",async()=>{
+    const p=parseInt(inp.value,10);const btn=document.getElementById("portBtn");
+    if(!(p>1024&&p<65535)){toast("端口需在 1025-65534");return;}
+    btn.disabled=true;
+    try{const r=await fetch("/api/set_port",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({port:p})});
+      const j=await r.json();
+      if(j.ok){toast(`端口已切换，正在重定向到 :${j.newPort} …`);setTimeout(()=>{window.location.href=`http://${location.hostname}:${j.newPort}/`;},1300);}
+      else toast("切换失败: "+(j.error||""));
+    }catch(e){toast("请求失败: "+e.message);}finally{btn.disabled=false;}
+  });
+}
+function sourceQs(){return "range="+RANGE+"&source="+encodeURIComponent(SOURCE);}
+// 带超时的 fetch：后端在删除/刷新数据源后可能短暂重建缓存，避免请求卡住导致页面永久空白
+async function fetchWithTimeout(url,ms){
+  const ctl=(typeof AbortController!=="undefined")?new AbortController():null;
+  const timer=ctl?setTimeout(()=>ctl.abort(),ms):null;
+  try{return await fetch(url,{cache:"no-store",signal:ctl?ctl.signal:undefined});}
+  finally{if(timer)clearTimeout(timer);}
+}
+async function load(){
+  const sub=document.getElementById("subtitle");
+  for(let attempt=0;attempt<3;attempt++){
+    try{
+      const r=await fetchWithTimeout("/api/usage?"+sourceQs(),20000);
+      if(!r.ok)throw new Error("HTTP "+r.status);
+      RAW=await r.json();render();return;
+    }catch(e){
+      if(attempt<2){if(sub)sub.textContent="加载中，正在重试…";await new Promise(res=>setTimeout(res,600*(attempt+1)));}
+      else{if(sub)sub.textContent="加载失败，请确认程序正在运行（或点「刷新数据」）。";}
+    }
+  }
+}
+async function refresh(){
+  toast("正在重新扫描日志…");
+  try{const r=await fetch("/api/refresh?"+sourceQs(),{method:"POST"});
+    if(!r.ok)throw new Error("HTTP "+r.status);
+    RAW=await r.json();render();toast("已刷新");
+  }catch(e){toast("刷新失败: "+e.message);}
+}
+document.getElementById("rangeChips").addEventListener("click",e=>{
+  const b=e.target.closest(".chip");if(!b)return;
+  document.querySelectorAll("#rangeChips .chip").forEach(c=>c.classList.remove("active"));
+  b.classList.add("active");RANGE=parseInt(b.dataset.r,10);load();
+});
+const at=document.getElementById("autoToggle");
+at.addEventListener("click",()=>{AUTO=!AUTO;at.classList.toggle("on",AUTO);
+  if(AUTO){AUTO_TIMER=setInterval(load,30000);toast("已开启自动刷新(30s)");}
+  else{clearInterval(AUTO_TIMER);toast("已关闭自动刷新");}});
+document.getElementById("refreshBtn").addEventListener("click",refresh);
+function esc(s){return String(s==null?"":s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+
+// 切换数据源（供「应用」和搜索结果里的「使用」共用）
+async function applySource(d){
+  try{
+    const r=await fetch("/api/set_source",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({dir:d})});
+    const j=await r.json();
+    if(j.ok){document.getElementById("srcInput").value=d||"";
+      toast(j.warning?`已切换，但：${j.warning}`:`数据源已切换(${j.files}个文件)，重新加载…`);
+      await load();}
+    else toast("失败: "+(j.error||""));
+    return j;
+  }catch(e){toast("请求失败: "+e.message);return {ok:false};}
+}
+
+// ---------- 根目录搜索发现 ----------
+function setupDiscover(){
+  const panel=document.getElementById("discoverPanel");
+  const toggle=document.getElementById("srcDiscover");
+  const rootInput=document.getElementById("dpRoot");
+  const go=document.getElementById("dpGo");
+  const list=document.getElementById("dpList");
+  const stat=document.getElementById("dpStat");
+  const cur=document.getElementById("dpCur");
+  const hide=()=>{panel.hidden=true;};
+  const showCurrent=async()=>{
+    try{const r=await fetch("/api/source",{cache:"no-store"});const j=await r.json();
+      cur.textContent="当前数据源："+(j.logsDir||"默认");}
+    catch(e){cur.textContent="当前数据源：读取失败";}
+  };
+  toggle.addEventListener("click",()=>{
+    panel.hidden=!panel.hidden;
+    if(!panel.hidden){showCurrent();rootInput.focus();}
+  });
+  document.getElementById("dpClose").addEventListener("click",hide);
+  document.addEventListener("click",e=>{
+    if(!panel.hidden&&!panel.contains(e.target)&&e.target!==toggle)hide();
+  });
+  rootInput.addEventListener("keydown",e=>{if(e.key==="Enter")go.click();});
+  go.addEventListener("click",async()=>{
+    const root=rootInput.value.trim();
+    go.disabled=true;list.innerHTML='<div class="dp-empty">正在从根目录搜索，请稍候…</div>';
+    stat.textContent="搜索中…";
+    try{
+      const r=await fetch("/api/discover?root="+encodeURIComponent(root),{cache:"no-store"});
+      const j=await r.json();
+      if(!j.ok){stat.textContent="搜索失败";
+        list.innerHTML=`<div class="dp-empty">${esc(j.error||"未知错误")}</div>`;return;}
+      stat.textContent=`扫描 ${j.scanned} 个目录 · ${j.elapsedMs}ms · 找到 ${j.items.length} 个`
+        +(j.truncated?" · 已达预算上限，可填更精确的根目录":"");
+      if(!j.items.length){
+        list.innerHTML='<div class="dp-empty">未发现含 Token 记录的日志目录。<br>可换一个根目录，或用「浏览」手动选择。</div>';return;}
+      list.innerHTML="";
+      j.items.forEach(it=>{
+        const row=document.createElement("div");row.className="dp-item";
+        const info=document.createElement("div");info.className="dp-info";
+        info.innerHTML=`<div class="dp-path" title="${esc(it.dir)}">${esc(it.dir)}</div>
+          <div class="dp-meta">${it.files} 个日志 · ${it.sizeMB||"—"} MB`
+          +(it.latest?` · 最近 ${esc(it.latest)}`:"")
+          +(it.verified?" · 含可解析 Token 记录":" · 未检出可解析记录")
+          +(it.isCurrent?" · 当前使用中":"")+`</div>`;
+        const b=document.createElement("button");
+        b.textContent=it.isCurrent?"当前":"使用";
+        if(it.isCurrent){b.className="cur";b.disabled=true;}
+        else b.addEventListener("click",async()=>{b.disabled=true;b.textContent="切换中…";
+          const res=await applySource(it.dir);
+          if(res.ok){hide();showCurrent();}else{b.disabled=false;b.textContent="使用";}});
+        row.appendChild(info);row.appendChild(b);list.appendChild(row);
+      });
+    }catch(e){stat.textContent="搜索失败";
+      list.innerHTML=`<div class="dp-empty">请求失败：${esc(e.message)}</div>`;}
+    finally{go.disabled=false;}
+  });
+}
+
+function setupSource(){
+  const inp=document.getElementById("srcInput");
+  const btn=document.getElementById("srcBtn");
+  const browse=document.getElementById("srcBrowse");
+  browse.addEventListener("click",async()=>{
+    browse.disabled=true;
+    toast("正在打开文件夹选择窗口…");
+    try{const r=await fetch("/api/pick_source",{cache:"no-store"});
+      const j=await r.json();
+      if(j.ok&&j.dir){inp.value=j.dir;toast("已选择目录，点击「应用」生效");}
+      else if(j.ok===false){toast("未选择文件夹（若弹窗未出现，可直接填写路径后点「应用」）");}
+      else toast("选择失败");
+    }catch(e){toast("打开选择器失败: "+e.message);}finally{browse.disabled=false;}
+  });
+  btn.addEventListener("click",async()=>{
+    btn.disabled=true;
+    try{await applySource(inp.value.trim());}finally{btn.disabled=false;}
+  });
+}
+setupPort();
+setupSource();
+setupDiscover();
+setupSources();
+setupTrendResize();
+load();
+</script>
+</body>
+</html>
