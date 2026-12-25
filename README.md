@@ -9,7 +9,7 @@ Python + 单页 HTML 实现，可打包成单个 exe，带系统托盘与本地 
   - WorkBuddy（主源）：扫描 `~/.workbuddy/logs/**/*.log` 的 `prompt_tokens / completion_tokens / total_tokens`
   - CodeBuddy（附加源）：扫描 `~/.codebuddy/projects/**/*.jsonl` 的逐请求用量 `providerData.rawUsage`
 - **KPI**：总计 Token、日均（活跃天）、会话数、轮次（请求）、模型数、输入/输出比、缓存读占比、预估金额（估算）
-- **图表**（原生 SVG，无第三方库）：工作空间活跃分布、各模型 Token 消耗、活跃分布、模型用量比例（堆叠）、Token 消耗趋势；后三张随顶部「日 / 周 / 月」粒度联动
+- **图表**（原生 SVG，无第三方库）：工作空间活跃分布、各模型 Token 消耗、活跃分布、模型用量比例（堆叠）、Token 消耗趋势；后三张随顶部「日 / 周 / 月」粒度联动，全部卡片随联动筛选重算
 - **筛选**：顶部「时间粒度 日 / 周 / 月」统一开关（全页仅此一个，不在卡片内重复），切换一次三张图联动；数据固定取全部历史，不再有时间范围筛选。**联动筛选**：点击工作空间或模型条形，全页图表与 KPI 按所选工作空间 / 模型重算（单选、可叠加、再点取消）；来源「全部合并 / WorkBuddy / CodeBuddy」。也支持网址参数 `?gran=day|week|month&ws=&model=` 直达某个组合
 - **数据源管理**：页面内启停 / 移除 / 添加附加数据源，自动发现可用日志目录，更换端口，开机自启，自动刷新
 - **历史兜底**：日志被轮转删除后，从本地归档库 `files_archive.db` 补回统计；每 6 小时自动归档一次
@@ -37,7 +37,7 @@ Python + 单页 HTML 实现，可打包成单个 exe，带系统托盘与本地 
 - **交叉筛选**：点工作空间时，模型列表仍列出该工作空间下的全部模型（可继续点模型叠加）；点模型时，工作空间列表仍列出全部工作空间并显示它们在当前模型下的用量（可继续点工作空间叠加）。选中项如果排在前 7 / 前 8 之外，会自动补到列表末尾并高亮，不会「选了就点不到」。
 - **模型配色**：按全局模型顺序固定配色，筛选前后同一模型颜色不变；KPI「模型数」随筛选结果变化（只选模型时为 1）。
 - **空态**：筛选组合下没有消耗时，图表显示「暂无数据」，KPI 为 0，可随时取消筛选。
-- **网址参数**：支持 `?ws=Wgateway&model=hy4flash&gran=week` 直接打开某个联动筛选 + 粒度组合；数据源切换、自动刷新、刷新数据都会保留当前筛选。
+- **网址参数**：支持 `?ws=Wgateway&model=hy4flash&gran=week` 直接打开某个联动筛选 + 粒度组合；点击筛选或切换粒度时会实时写回地址栏（`history.replaceState`，不产生多余历史记录），刷新页面、收藏或复制链接都能还原同一视图。数据源切换、自动刷新、刷新数据都会保留当前筛选。
 
 ### 实现方式
 
@@ -45,6 +45,19 @@ Python + 单页 HTML 实现，可打包成单个 exe，带系统托盘与本地 
 - `GET /api/usage` / `POST /api/refresh` 新增 `&ws=&model=` 参数；未传时仍走原有快路径，数字与之前完全一致。带筛选时从交叉明细聚合，返回中新增 `filters`（后端实际生效的筛选）和 `modelOrder`（全局模型顺序）。
 - **历史归档的交叉明细是重建值**：对于日志已被删除、只存在 `files_archive.db` 里的旧主源文件（旧版归档没有逐格明细），用当日各工作空间总量、各模型总量作行/列约束，以会话级证据为初值做矩阵调平（IPF）后取整。因此「按工作空间」或「按模型」单独筛选时与未筛选口径**逐 token 精确一致**；只有「工作空间 × 模型」同时筛选、且命中这批已删除旧文件时，是约束内的分配近似值；当日输入/输出/缓存读与小时分布按各格总量占比分摊。
 - 前端 `FILTER={ws,model}` 状态 + `sourceQs()` 统一拼接参数；连续快速点击时带请求序号，只采用最后一次请求的结果，避免旧响应覆盖新筛选。
+
+### 接口返回字段（筛选相关）
+
+| 字段 | 含义 |
+|---|---|
+| `filters.workspace` / `filters.model` | 后端实际生效的筛选值（空串表示未筛选）。前端每次拿到响应后以此为准回填 `FILTER`，所选值不存在时自动清掉 |
+| `modelOrder` | 全局模型顺序（不随筛选变化），前端据此固定模型配色与堆叠顺序 |
+| `totals` | 当前筛选下的 8 个 KPI：`total / input / output / cached / requests / sessions / models / inputOutputRatio / estCost`；`totals.models` 是「当前筛选后的模型数」，只选模型时为 1 |
+| `byWorkspace` | **工作空间分面列表**：只应用「模型」筛选，不应用「工作空间」筛选，所以选中某个工作空间后列表仍保留全部工作空间可切换 / 取消 |
+| `byModel` | **模型分面列表**：只应用「工作空间」筛选，不应用「模型」筛选，同上 |
+| `byDate` / `byDateModel` / `byHour` / `byConv` / `bySource` | 全部按「工作空间 + 模型」完整筛选后重算；`bySource` 中各数据源合计等于当前筛选总量 |
+
+> 注意：筛选只选模型时，`byModel`（分面列表）之和会大于 `totals.total`（这是交叉筛选的预期行为：列表要保留全部模型选项）；`byDate`、`byDateModel`、`byHour`、`bySource` 之和始终等于 `totals.total`。
 
 ## 统计口径
 
@@ -129,6 +142,7 @@ app.py            主程序：HTTP 服务、日志扫描与解析、聚合、缓
 index.html        前端页面：KPI、SVG 图表、数据源管理（零外部依赖）
 巴迪托肯.spec      PyInstaller 打包配置（内嵌 index.html 与 app.ico）
 app.ico           程序图标
+README.md         使用说明与口径文档
 ```
 
 ## 排查提示
@@ -137,3 +151,7 @@ app.ico           程序图标
 - **CodeBuddy 换了存储位置或字段**：修改 `app.py` 中 `_looks_like_codebuddy_session`（路径判定）、`_scan_codebuddy_session`（字段解析）、`auto_register_codebuddy`（自动注册目录），并递增 `CACHE_VER`。
 - **界面「添加数据源」**：只校验含 `.log` 文件的目录；纯 `.jsonl` 的 CodeBuddy 源由启动时自动注册，或直接编辑 `config.json` 的 `extraSources`。
 - **误点了「移除」**：被移除的目录会记入 `config.json` 的 `removedDirs`，下次启动不会自动挂回；要恢复请从 `removedDirs` 中删掉该路径后重启。
+- **核对联动筛选的数字**：`GET /api/usage?range=0&source=all&ws=<工作空间>` 的 `totals.total`、`sum(byDate)`、`sum(byDateModel)`、`sum(byHour)`、`sum(bySource)` 应完全相等；`byModel` 是分面列表，只选模型时不参与对账（见上节说明）。当日日志仍在追加，两次请求之间总量会自然增长，对比时请以响应内自洽为准。
+- **筛选后模型归属有偏差**：只影响「已删除的旧主源归档文件」在 `工作空间 × 模型` 同时筛选下的分配值，重建逻辑在 `app.py` 的 `_synth_cells()`（以 `by_date_workspace` 为行和、`by_date_model` 为列和做 IPF 调平后取整）；工作空间或模型单独筛选是精确值。
+- **改了统计口径 / 解析逻辑后**：递增 `build_global_data()` 内的 `CACHE_VER`（当前为 `6`），旧 `usage_cache.json` 会整体失效并重扫全部文件；如果改了归档结构，再递增 `ARCHIVE_VER`（当前为 `2`），旧版归档行不再参与合并。
+- **刷新页面后筛选状态**：筛选状态存在网址参数里（`?ws=&model=&gran=`），刷新或收藏链接都会还原；切换来源、自动刷新、点「刷新数据」都会保留当前筛选。

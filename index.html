@@ -321,9 +321,21 @@ function granTip(key,from,to){
   if(GRAN==="week")return from+" ~ "+to;
   return key;
 }
+// 把当前筛选与粒度同步进网址（刷新 / 收藏 / 分享都能还原；使用 replaceState 不产生历史记录）
+function syncUrl(){
+  try{
+    const sp=new URLSearchParams(location.search);
+    if(FILTER.ws)sp.set("ws",FILTER.ws);else sp.delete("ws");
+    if(FILTER.model)sp.set("model",FILTER.model);else sp.delete("model");
+    if(GRAN&&GRAN!=="day")sp.set("gran",GRAN);else sp.delete("gran");
+    const q=sp.toString();
+    history.replaceState(null,"",location.pathname+(q?"?"+q:"")+location.hash);
+  }catch(e){}
+}
 function setGran(g){
   if(g!=="day"&&g!=="week"&&g!=="month")return;
   GRAN=g;
+  syncUrl();
   document.querySelectorAll(".gran button").forEach(b=>b.classList.toggle("active",b.dataset.g===GRAN));
   if(RAW){renderHour();renderDateModel();renderDateTrend();}
 }
@@ -751,7 +763,7 @@ function applyFilter(patch){
   let changed=false;
   if("ws" in patch&&FILTER.ws!==patch.ws){FILTER.ws=patch.ws||"";changed=true;}
   if("model" in patch&&FILTER.model!==patch.model){FILTER.model=patch.model||"";changed=true;}
-  if(changed)load();
+  if(changed){syncUrl();load();}
 }
 function setupFilters(){
   const wsList=document.getElementById("wsList");
@@ -989,6 +1001,7 @@ async function load(){
       RAW=data;
       // 以后端实际生效的筛选为准（例如所选值不存在时后端会忽略）
       if(RAW.filters){FILTER.ws=RAW.filters.workspace||"";FILTER.model=RAW.filters.model||"";}
+      syncUrl();
       render();return;
     }catch(e){
       if(seq!==LOAD_SEQ)return;
@@ -1006,6 +1019,7 @@ async function refresh(){
     if(seq!==LOAD_SEQ)return;
     RAW=data;
     if(RAW.filters){FILTER.ws=RAW.filters.workspace||"";FILTER.model=RAW.filters.model||"";}
+    syncUrl();
     render();toast("已刷新");
   }catch(e){toast("刷新失败: "+e.message);}
 }
@@ -1117,8 +1131,8 @@ setupFilters();
 // 支持 ?gran=day|week|month 直达某个粒度，?ws=&model= 直达某个联动筛选（便于分享/截图）
 try{
   const sp=new URLSearchParams(location.search);
-  const gm=(sp.get("gran")||"").toLowerCase();if(gm==="day"||gm==="week"||gm==="month")setGran(gm);
   FILTER.ws=sp.get("ws")||"";FILTER.model=sp.get("model")||"";
+  const gm=(sp.get("gran")||"").toLowerCase();if(gm==="day"||gm==="week"||gm==="month")setGran(gm);
 }catch(e){}
 setupTrendResize();
 load();
