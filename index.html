@@ -102,6 +102,25 @@
   .ws-bar .fill{height:100%;border-radius:6px;transition:width .35s ease;}
   .ws-bar .pct{text-align:right;color:#4b5563;font-variant-numeric:tabular-nums;font-weight:700;}
   .ws-bar .val{text-align:right;color:var(--muted);font-variant-numeric:tabular-nums;}
+  /* 联动筛选：可点击条形 + 选中高亮 + 顶部筛选条 */
+  .ws-bar{cursor:pointer;border-radius:7px;padding:1px 3px;margin:0 -3px;transition:background .12s,box-shadow .12s;}
+  .ws-bar:hover{background:#f5f7fd;}
+  .ws-bar.sel{background:#eef2ff;box-shadow:inset 0 0 0 1px #c7d2fe;}
+  .ws-bar.sel .name{color:var(--accent);}
+  .ws-bar.sel .pct{color:var(--accent);}
+  .filterbar{display:flex;align-items:center;flex-wrap:wrap;gap:6px;margin:0 0 11px;
+    background:#fff;border:1px solid var(--border);border-radius:10px;padding:7px 11px;box-shadow:var(--shadow);}
+  .filterbar[hidden]{display:none;}
+  .filterbar .fb-lbl{font-size:10.5px;color:var(--muted);font-weight:600;}
+  .filterbar .fb-chip{display:inline-flex;align-items:center;gap:5px;background:#eef2ff;color:var(--accent);
+    border:1px solid #c7d2fe;border-radius:999px;padding:3px 9px;font-size:11px;font-weight:700;cursor:pointer;}
+  .filterbar .fb-chip .x{font-size:12px;line-height:1;opacity:.7;}
+  .filterbar .fb-chip:hover{background:#e0e7ff;}
+  .filterbar .fb-clear{margin-left:auto;border:none;background:#f3f5fb;color:#4b5563;font-size:10.5px;font-weight:600;
+    border-radius:7px;padding:4px 10px;cursor:pointer;}
+  .filterbar .fb-clear:hover{background:#e6e9f2;}
+  .filterbar .fb-tip{font-size:10.5px;color:var(--muted);}
+  #chartModel g[data-model]{cursor:pointer;}
 
   /* 图表细节：趋势悬停提示、卡片层级 */
   .card{transition:box-shadow .18s ease,border-color .18s ease;}
@@ -214,17 +233,24 @@
     <span class="sb-tip" id="sourceTip">加载中…</span>
   </div>
 
+  <div class="filterbar" id="filterBar" hidden>
+    <span class="fb-lbl">联动筛选</span>
+    <span id="filterChips"></span>
+    <span class="fb-tip" id="filterTip"></span>
+    <button class="fb-clear" id="filterClear">清除筛选</button>
+  </div>
+
   <section class="kpis" id="kpis"></section>
 
   <section class="grid">
     <div class="card">
       <h2>工作空间活跃分布</h2>
-      <p class="hint">按工作空间汇总的 Token 消耗（含缓存读，与 CodeBuddy 界面口径一致；条形按平方根缩放，右侧为占比）</p>
+      <p class="hint">按工作空间汇总的 Token 消耗（含缓存读；条形按平方根缩放，右侧为占比）· 点击某个工作空间筛选全部图表，再点一次取消</p>
       <div id="wsList"></div>
     </div>
     <div class="card">
       <h2>各模型 Token 消耗</h2>
-      <p class="hint" id="hintModel">按模型汇总的 Token 消耗（input+output，含缓存读）</p>
+      <p class="hint" id="hintModel">按模型汇总的 Token 消耗（input+output，含缓存读）· 点击某个模型筛选全部图表，再点一次取消</p>
       <svg id="chartModel" viewBox="0 0 560 240" role="img"></svg>
       <div class="legend" id="legendModel"></div>
     </div>
@@ -268,6 +294,9 @@ function tcompact(n){if(n>=1e8)return(n/1e8).toFixed(2)+"亿";if(n>=1e4)return(n
 const MODEL_PALETTE=["#4f46e5","#0ea5e9","#f59e0b","#10b981","#ec4899","#8b5cf6","#ef4444","#14b8a6"];
 
 let RAW=null,RANGE=0,AUTO=false,AUTO_TIMER=null,SOURCE="all",ARCHIVE=null,ARCHIVE_FILTER="all";
+// 联动筛选（单选）：点击工作空间 / 模型后，其余图表与 KPI 全部按筛选结果重算；再点一次取消
+const FILTER={ws:"",model:""};
+let LOAD_SEQ=0;
 
 // ---------- 时间粒度：日 / 周 / 月（三张图联动） ----------
 let GRAN="day";
@@ -308,7 +337,9 @@ function setupGran(){
 let MODEL_COLOR={};
 function buildModelColors(){
   MODEL_COLOR={};
-  ((RAW&&RAW.byModel)||[]).forEach((m,i)=>{MODEL_COLOR[m.model]=MODEL_PALETTE[i%MODEL_PALETTE.length];});
+  // 用全局模型顺序（不随筛选变化）固定配色，筛选后同一模型颜色不变
+  const order=(RAW&&RAW.modelOrder&&RAW.modelOrder.length)?RAW.modelOrder:(((RAW&&RAW.byModel)||[]).map(m=>m.model));
+  order.forEach((m,i)=>{MODEL_COLOR[m]=MODEL_PALETTE[i%MODEL_PALETTE.length];});
 }
 function mcolor(name){
   if(MODEL_COLOR[name])return MODEL_COLOR[name];
@@ -319,12 +350,14 @@ function mcolor(name){
 function renderKPIs(t){
   const cached=t.cached||0, total=t.total||0;
   const cachePct=total>0?(cached/total*100).toFixed(1)+"%":"0%";
+  // 筛选联动：模型数脚注随筛选变化（按模型筛选时只显示该模型）
+  const modelNames=FILTER.model?[FILTER.model]:((RAW.byModel||[]).map(m=>m.model));
   const cards=[
     {label:"总计 TOKEN",value:tcompact(t.total),foot:nfmt(t.total)+" 含缓存读"},
     {label:"日均 (活跃天)",value:tcompact(t.total/Math.max(RAW.activeDays.length,1)),foot:(RAW.activeDays.length)+" 天"},
     {label:"会话数",value:t.sessions,foot:"按会话去重"},
     {label:"轮次 (请求)",value:nfmt(t.requests),foot:"模型调用次数"},
-    {label:"模型数",value:t.models,foot:RAW.byModel.map(m=>m.model).join("、").slice(0,26)||"—"},
+    {label:"模型数",value:t.models,foot:modelNames.join("、").slice(0,26)||"—"},
     {label:"输入/输出比",value:t.inputOutputRatio+":1",foot:"prompt / completion"},
     {label:"缓存读占比",value:cachePct,foot:"其中缓存读 "+tcompact(cached)},
     {label:"预估金额(估算)",value:"¥"+t.estCost.toFixed(1),foot:"按示意单价"},
@@ -335,63 +368,90 @@ function renderKPIs(t){
     d.innerHTML=`<div class="label">${c.label}</div><div class="value">${c.value}</div><div class="foot">${c.foot}</div>`;root.appendChild(d);});
 }
 
-// ---------- 工作空间：占比条（含百分比、色阶随排名） ----------
+// ---------- 工作空间：占比条（含百分比、色阶随排名）；点击筛选全部图表 ----------
 function renderWorkspace(){
-  const ws=RAW.byWorkspace.slice().sort((a,b)=>b.total-a.total).slice(0,8);
+  const sorted=RAW.byWorkspace.slice().sort((a,b)=>b.total-a.total);
+  let ws=sorted.slice(0,8);
+  // 选中项如果排在 8 名之外，补到列表末尾，保证始终能看到并取消
+  if(FILTER.ws&&!ws.some(w=>w.workspace===FILTER.ws)){
+    const hit=sorted.find(w=>w.workspace===FILTER.ws);
+    if(hit)ws=ws.concat([hit]);
+  }
   const root=document.getElementById("wsList");
   if(!ws.length){root.className="";root.innerHTML='<div class="empty">暂无数据</div>';return;}
-  const max=ws[0].total||1, all=Math.max(RAW.totals.total,1);
+  const max=Math.max(ws[0].total||0,1);
+  // 占比口径：占「当前筛选下全部工作空间合计」的份额（列表保留全部选项，分母取完整列表之和）
+  const all=Math.max(sorted.reduce((s,w)=>s+w.total,0),1);
   root.className="ws-list";root.innerHTML="";
   ws.forEach((w,i)=>{
     const pctv=Math.max(Math.sqrt(w.total/max)*100,w.total>0?4:0);
     const c=`hsl(243 62% ${44+i*4}%)`;
     const share=w.total/all*100;
-    const d=document.createElement("div");d.className="ws-bar";
+    const d=document.createElement("div");
+    d.className="ws-bar"+(FILTER.ws===w.workspace?" sel":"");
+    d.setAttribute("data-ws",w.workspace);
+    d.setAttribute("role","button");
+    d.setAttribute("title",(FILTER.ws===w.workspace?"再次点击取消筛选 · ":"点击筛选该工作空间 · ")+esc(w.workspace)+" · "+nfmt(w.total)+" tokens");
     d.innerHTML=`<div class="name" title="${esc(w.workspace)}">${esc(w.workspace)}</div>
-      <div class="track" title="${esc(w.workspace)} · ${nfmt(w.total)} tokens"><div class="fill" style="width:${pctv}%;background:${c}"></div></div>
+      <div class="track"><div class="fill" style="width:${pctv}%;background:${c}"></div></div>
       <div class="pct">${share>=0.1?share.toFixed(1):share.toFixed(2)}%</div>
       <div class="val">${tcompact(w.total)}</div>`;
     root.appendChild(d);
   });
 }
 
-// ---------- 模型条形：横向排名、份额标注、跨量级自动对数 ----------
+// ---------- 模型条形：横向排名、份额标注、跨量级自动对数；点击筛选全部图表 ----------
 function renderModelBars(){
   const svg=document.getElementById("chartModel");clear(svg);
   const all=RAW.byModel.slice().sort((a,b)=>b.total-a.total);
-  const data=all.slice(0,7);
-  const rest=all.slice(7).reduce((s,d)=>s+d.total,0);
-  if(rest>0)data.push({model:`其他 ${all.length-7} 项`,total:rest});
+  let data=all.slice(0,7);
+  // 选中的模型如果不在前 7（或本来会并进「其他」），单独补一行，保证能看到并取消
+  if(FILTER.model&&!data.some(d=>d.model===FILTER.model)){
+    const hit=all.find(d=>d.model===FILTER.model);
+    data=data.concat([{model:FILTER.model,total:hit?hit.total:0}]);
+  }
+  const shown=new Set(data.map(d=>d.model));
+  const rest=all.filter(d=>!shown.has(d.model)).reduce((s,d)=>s+d.total,0);
+  const restCnt=all.length-shown.size;
+  if(rest>0&&restCnt>0)data.push({model:`其他 ${restCnt} 项`,total:rest,other:true});
   const hint=document.getElementById("hintModel");
   const lm=document.getElementById("legendModel");if(lm)lm.innerHTML="";
   const W=560,H=240,padT=6,padB=6;
   if(!data.length){
-    if(hint)hint.textContent="按模型汇总的 Token 消耗（input+output，含缓存读）";
+    if(hint)hint.textContent="按模型汇总的 Token 消耗（input+output，含缓存读）· 点击某个模型筛选全部图表，再点一次取消";
     const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":13});t.textContent="暂无数据";svg.appendChild(t);return;
   }
   const nameW=150,valW=104,barX=nameW+10,barMax=W-barX-valW;
   const rowH=(H-padT-padB)/data.length,bh=Math.min(rowH*0.5,18);
   const sum=all.reduce((s,d)=>s+d.total,0)||1;
   const max=Math.max(...data.map(d=>d.total),1);
-  const minPos=Math.min(...data.filter(d=>d.total>0).map(d=>d.total),max);
+  const pos=data.filter(d=>d.total>0).map(d=>d.total);
+  const minPos=pos.length?Math.min(...pos):max;
   const useLog=data.length>2&&max/minPos>60;
   const sc=v=>useLog?Math.log10(1+v)/Math.log10(1+max):v/max;
-  if(hint)hint.textContent="按模型汇总的 Token 消耗（input+output，含缓存读）"+(useLog?" · 横轴为对数刻度":"");
+  if(hint)hint.textContent="按模型汇总的 Token 消耗（input+output，含缓存读）"
+    +(useLog?" · 横轴为对数刻度":"")+(FILTER.model?" · 已筛选「"+FILTER.model+"」，再次点击条形取消":" · 点击某个模型筛选全部图表，再点一次取消");
   data.forEach((d,i)=>{
     const cy=padT+rowH*i+rowH/2,c=mcolor(d.model),share=d.total/sum*100;
-    const nm=svgEl("text",{x:nameW,y:cy+3.5,"text-anchor":"end","font-size":9.5,fill:"#374151"});
+    const sel=!d.other&&FILTER.model===d.model;
+    const g=svgEl("g",d.other?{}:{"data-model":d.model});
+    // 透明整行热区放最底层：行内任意位置可点，又不挡住条形/文字的悬停提示
+    g.appendChild(svgEl("rect",{x:0,y:padT+rowH*i,width:W,height:rowH,fill:"transparent"}));
+    if(sel)g.appendChild(svgEl("rect",{x:0,y:padT+rowH*i+0.5,width:W,height:rowH-1,rx:6,fill:"#eef2ff"}));
+    const nm=svgEl("text",{x:nameW,y:cy+3.5,"text-anchor":"end","font-size":9.5,"font-weight":sel?800:400,fill:sel?"#4338ca":"#374151"});
     nm.textContent=d.model.length>22?d.model.slice(0,21)+"…":d.model;
-    nm.appendChild(svgEl("title",{})).textContent=d.model;
-    svg.appendChild(nm);
-    svg.appendChild(svgEl("rect",{x:barX,y:cy-bh/2,width:barMax,height:bh,rx:bh/2,fill:"#f2f4fa"}));
+    nm.appendChild(svgEl("title",{})).textContent=d.other?`其余 ${restCnt} 个模型合计（不可筛选）`:d.model+(sel?"（已选中，点击取消）":"（点击筛选）");
+    g.appendChild(nm);
+    g.appendChild(svgEl("rect",{x:barX,y:cy-bh/2,width:barMax,height:bh,rx:bh/2,fill:"#f2f4fa"}));
     const bw=d.total>0?Math.max(barMax*sc(d.total),bh):0;
-    const bar=svgEl("rect",{x:barX,y:cy-bh/2,width:Math.max(bw,2),height:bh,rx:bh/2,fill:c});
-    bar.appendChild(svgEl("title",{})).textContent=`${d.model}\n${nfmt(d.total)} tokens · ${share.toFixed(2)}%`;
-    svg.appendChild(bar);
+    const bar=svgEl("rect",{x:barX,y:cy-bh/2,width:Math.max(bw,2),height:bh,rx:bh/2,fill:c,opacity:d.other?.55:1});
+    bar.appendChild(svgEl("title",{})).textContent=`${d.model}\n${nfmt(d.total)} tokens · ${share.toFixed(2)}%`+(d.other?"":"\n点击"+(sel?"取消":"")+"筛选");
+    g.appendChild(bar);
     const v=svgEl("text",{x:W-2,y:cy-1,"text-anchor":"end","font-size":9.5,"font-weight":800,fill:"#111827"});
-    v.textContent=tcompact(d.total);svg.appendChild(v);
+    v.textContent=tcompact(d.total);g.appendChild(v);
     const sh=svgEl("text",{x:W-2,y:cy+10,"text-anchor":"end","font-size":8.5,fill:"#9ca3af"});
-    sh.textContent=(share>=10?share.toFixed(1):share.toFixed(2))+"%";svg.appendChild(sh);
+    sh.textContent=(share>=10?share.toFixed(1):share.toFixed(2))+"%";g.appendChild(sh);
+    svg.appendChild(g);
   });
 }
 
@@ -496,7 +556,8 @@ function renderDateModel(){
   const ld=document.getElementById("legendDateModel");
   const present=new Set();
   buckets.forEach(b=>{for(const m in b.models)if(b.models[m]>0)present.add(m);});
-  const models=(RAW.byModel||[]).map(m=>m.model).filter(m=>present.has(m));
+  const order=(RAW.modelOrder&&RAW.modelOrder.length)?RAW.modelOrder:(RAW.byModel||[]).map(m=>m.model);
+  const models=order.filter(m=>present.has(m)).concat(Array.from(present).filter(m=>order.indexOf(m)<0));
   if(!buckets.length){
     const t=svgEl("text",{x:W/2,y:H/2,"text-anchor":"middle",fill:"#9ca3af","font-size":13});t.textContent="暂无数据";svg.appendChild(t);
     if(ld)ld.innerHTML="";return;
@@ -671,13 +732,64 @@ function renderDateTrend(){
   };
 }
 
+// ---------- 联动筛选：筛选条 + 点击交互（单选，再点一次取消） ----------
+function renderFilterBar(){
+  const bar=document.getElementById("filterBar");
+  const chips=document.getElementById("filterChips");
+  const tip=document.getElementById("filterTip");
+  if(!bar||!chips)return;
+  const hasWs=!!FILTER.ws,hasM=!!FILTER.model;
+  bar.hidden=!(hasWs||hasM);
+  if(bar.hidden){chips.innerHTML="";if(tip)tip.textContent="";return;}
+  let h="";
+  if(hasWs)h+=`<button class="fb-chip" data-clr="ws" title="点击移除工作空间筛选">工作空间：${esc(FILTER.ws)} <span class="x">×</span></button>`;
+  if(hasM)h+=`<button class="fb-chip" data-clr="model" title="点击移除模型筛选">模型：${esc(FILTER.model)} <span class="x">×</span></button>`;
+  chips.innerHTML=h;
+  if(tip)tip.textContent="其余图表与 KPI 均已按筛选结果重算";
+}
+function applyFilter(patch){
+  let changed=false;
+  if("ws" in patch&&FILTER.ws!==patch.ws){FILTER.ws=patch.ws||"";changed=true;}
+  if("model" in patch&&FILTER.model!==patch.model){FILTER.model=patch.model||"";changed=true;}
+  if(changed)load();
+}
+function setupFilters(){
+  const wsList=document.getElementById("wsList");
+  if(wsList)wsList.addEventListener("click",e=>{
+    const el=e.target.closest?e.target.closest(".ws-bar[data-ws]"):null;
+    if(!el)return;
+    const w=el.getAttribute("data-ws")||"";
+    applyFilter({ws:FILTER.ws===w?"":w});
+  });
+  const svg=document.getElementById("chartModel");
+  if(svg)svg.addEventListener("click",e=>{
+    const g=e.target.closest?e.target.closest("g[data-model]"):null;
+    if(!g)return;
+    const m=g.getAttribute("data-model")||"";
+    if(!m)return;
+    applyFilter({model:FILTER.model===m?"":m});
+  });
+  const bar=document.getElementById("filterBar");
+  if(bar)bar.addEventListener("click",e=>{
+    const chip=e.target.closest?e.target.closest(".fb-chip[data-clr]"):null;
+    if(chip){
+      const k=chip.getAttribute("data-clr");
+      applyFilter(k==="ws"?{ws:""}:{model:""});
+      return;
+    }
+    if(e.target.closest&&e.target.closest("#filterClear"))applyFilter({ws:"",model:""});
+  });
+}
+
 function render(){
   if(!RAW)return;
   const t=RAW.totals;
   const src=(RAW.sources.logsDir||"").replace(/^C:\\\\Users\\\\\\d+\\\\.workbuddy/,"~/.workbuddy");
   document.getElementById("subtitle").textContent=
-    `数据源 ${RAW.sources.logFiles} 个日志文件 / ${RAW.sources.count||1} 个来源 · ${src} · 生成于 ${RAW.generatedAt} · 总计 ${tcompact(t.total)} tokens · 会话 ${t.sessions}`;
+    `数据源 ${RAW.sources.logFiles} 个日志文件 / ${RAW.sources.count||1} 个来源 · ${src} · 生成于 ${RAW.generatedAt} · 总计 ${tcompact(t.total)} tokens · 会话 ${t.sessions}`
+    +((FILTER.ws||FILTER.model)?` · 已筛选 ${[FILTER.ws?"工作空间="+FILTER.ws:"",FILTER.model?"模型="+FILTER.model:""].filter(Boolean).join(" / ")}`:"");
   renderSourceChips();
+  renderFilterBar();
   buildModelColors();
   renderKPIs(t);
   renderWorkspace();
@@ -852,7 +964,12 @@ function setupPort(){
     }catch(e){toast("请求失败: "+e.message);}finally{btn.disabled=false;}
   });
 }
-function sourceQs(){return "range="+RANGE+"&source="+encodeURIComponent(SOURCE);}
+function sourceQs(){
+  let q="range="+RANGE+"&source="+encodeURIComponent(SOURCE);
+  if(FILTER.ws)q+="&ws="+encodeURIComponent(FILTER.ws);
+  if(FILTER.model)q+="&model="+encodeURIComponent(FILTER.model);
+  return q;
+}
 // 带超时的 fetch：后端在删除/刷新数据源后可能短暂重建缓存，避免请求卡住导致页面永久空白
 async function fetchWithTimeout(url,ms){
   const ctl=(typeof AbortController!=="undefined")?new AbortController():null;
@@ -862,12 +979,19 @@ async function fetchWithTimeout(url,ms){
 }
 async function load(){
   const sub=document.getElementById("subtitle");
+  const seq=++LOAD_SEQ;   // 连续点击筛选时只采用最后一次请求的结果，避免旧响应覆盖新筛选
   for(let attempt=0;attempt<3;attempt++){
     try{
       const r=await fetchWithTimeout("/api/usage?"+sourceQs(),20000);
       if(!r.ok)throw new Error("HTTP "+r.status);
-      RAW=await r.json();render();return;
+      const data=await r.json();
+      if(seq!==LOAD_SEQ)return;        // 已被更新的筛选请求取代
+      RAW=data;
+      // 以后端实际生效的筛选为准（例如所选值不存在时后端会忽略）
+      if(RAW.filters){FILTER.ws=RAW.filters.workspace||"";FILTER.model=RAW.filters.model||"";}
+      render();return;
     }catch(e){
+      if(seq!==LOAD_SEQ)return;
       if(attempt<2){if(sub)sub.textContent="加载中，正在重试…";await new Promise(res=>setTimeout(res,600*(attempt+1)));}
       else{if(sub)sub.textContent="加载失败，请确认程序正在运行（或点「刷新数据」）。";}
     }
@@ -875,9 +999,14 @@ async function load(){
 }
 async function refresh(){
   toast("正在重新扫描日志…");
+  const seq=++LOAD_SEQ;
   try{const r=await fetch("/api/refresh?"+sourceQs(),{method:"POST"});
     if(!r.ok)throw new Error("HTTP "+r.status);
-    RAW=await r.json();render();toast("已刷新");
+    const data=await r.json();
+    if(seq!==LOAD_SEQ)return;
+    RAW=data;
+    if(RAW.filters){FILTER.ws=RAW.filters.workspace||"";FILTER.model=RAW.filters.model||"";}
+    render();toast("已刷新");
   }catch(e){toast("刷新失败: "+e.message);}
 }
 const at=document.getElementById("autoToggle");
@@ -984,8 +1113,13 @@ setupSource();
 setupDiscover();
 setupSources();
 setupGran();
-// 支持 ?gran=day|week|month 直达某个粒度（便于分享/截图）
-try{const gm=(new URLSearchParams(location.search).get("gran")||"").toLowerCase();if(gm==="day"||gm==="week"||gm==="month")setGran(gm);}catch(e){}
+setupFilters();
+// 支持 ?gran=day|week|month 直达某个粒度，?ws=&model= 直达某个联动筛选（便于分享/截图）
+try{
+  const sp=new URLSearchParams(location.search);
+  const gm=(sp.get("gran")||"").toLowerCase();if(gm==="day"||gm==="week"||gm==="month")setGran(gm);
+  FILTER.ws=sp.get("ws")||"";FILTER.model=sp.get("model")||"";
+}catch(e){}
 setupTrendResize();
 load();
 </script>

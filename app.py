@@ -567,9 +567,26 @@ def _empty_file_data():
         "by_date_requests": {}, "by_date_model": {}, "by_date_workspace": {},
         "by_date_hour": {}, "by_date_conv": {}, "by_date_size": {},
         "by_date_cached": {},
+        # 交叉维度明细：date -> 工作空间 -> 模型 -> {t:总量, i:输入, o:输出, c:缓存读, r:请求数, h:{小时:总量}}
+        # 供「点击工作空间 / 模型 -> 其余图表与 KPI 联动」做服务端筛选聚合
+        "by_date_cell": {},
         # 口径：request=逐请求（WorkBuddy），step/turn/run 见 CodeBuddy 解析器
         "granularity": "request",
     }
+
+
+def _cell_add(d, date, ws, model, hour, total, inp, out, cached, requests=1):
+    """向文件级交叉维度明细累加一条记录（工作空间 × 模型 × 小时）。"""
+    day = d["by_date_cell"].setdefault(date, {})
+    wm = day.setdefault(ws, {})
+    c = wm.get(model)
+    if c is None:
+        c = {"t": 0, "i": 0, "o": 0, "c": 0, "r": 0, "h": {}}
+        wm[model] = c
+    c["t"] += int(total); c["i"] += int(inp); c["o"] += int(out)
+    c["c"] += int(cached); c["r"] += int(requests)
+    hk = str(int(hour))
+    c["h"][hk] = c["h"].get(hk, 0) + int(total)
 
 
 CB_GRAN_LABEL = {"step": "逐步骤", "turn": "逐轮", "run": "逐次运行",
@@ -694,6 +711,7 @@ def _scan_codebuddy_log(path, d):
             dc[conv] = e
         e["total"] += net_tot; e["requests"] += 1
         e["model"] = model; e["workspace"] = ws
+        _cell_add(d, date, ws, model, hour, net_tot, net_in, out, cch)
     return d
 
 
@@ -793,6 +811,7 @@ def _scan_codebuddy_session(path, d):
                     dc[conv] = e
                 e["total"] += tot; e["requests"] += 1
                 e["model"] = model; e["workspace"] = ws
+                _cell_add(d, date, ws, model, hour, tot, inp, out, hit)
     except Exception:
         pass
     return d
@@ -854,6 +873,7 @@ def scan_log_file(path):
                             dc[cid] = e
                         e["total"] += tot; e["requests"] += 1
                         e["model"] = model; e["workspace"] = ws
+                    _cell_add(d, date, ws, model, hour, tot, inp, out, 0)
     except Exception:
         pass
     return d
@@ -884,6 +904,24 @@ def _merge_conv(target, src):
                 g["model"] = e["model"]; g["workspace"] = e["workspace"]
 
 
+def _merge_cells(target, src):
+    """合并 by_date_cell：date -> 工作空间 -> 模型 -> {t,i,o,c,r,h}。"""
+    for date, day in src.items():
+        td = target.setdefault(date, {})
+        for ws, wm in day.items():
+            tw = td.setdefault(ws, {})
+            for m, c in wm.items():
+                g = tw.get(m)
+                if g is None:
+                    g = {"t": 0, "i": 0, "o": 0, "c": 0, "r": 0, "h": {}}
+                    tw[m] = g
+                for k in ("t", "i", "o", "c", "r"):
+                    g[k] += int(c.get(k, 0))
+                th = g["h"]; ch = c.get("h") or {}
+                for h, v in ch.items():
+                    th[h] = th.get(h, 0) + int(v)
+
+
 def merge_file_into(global_d, fd):
     global_d["input"] += fd["input"]
     global_d["output"] += fd["output"]
@@ -900,6 +938,120 @@ def merge_file_into(global_d, fd):
     _merge_nested(global_d["by_date_size"], fd["by_date_size"])
     _merge_conv(global_d["by_date_conv"], fd["by_date_conv"])
     _merge_date_dict(global_d["by_date_cached"], fd.get("by_date_cached", {}))
+    _merge_cells(global_d["by_date_cell"], fd.get("by_date_cell") or {})
+
+
+def _alloc_int(total, weights):
+    """按权重把整数 total 分摊到各 key，和恰好等于 total（最大余数法）。"""
+    out = {k: 0 for k in weights}
+    total = int(total)
+    if total <= 0:
+        return out
+    ks = [k for k, w in weights.items() if w > 0]
+    s = sum(weights[k] for k in ks)
+    if not ks or s <= 0:
+        return out
+    raw = {k: weights[k] / s * total for k in ks}
+    for k in ks:
+        out[k] = int(raw[k])
+    rem = total - sum(out[k] for k in ks)
+    for k in sorted(ks, key=lambda k: raw[k] - out[k], reverse=True)[:rem]:
+        out[k] += 1
+    return out
+
+
+def _synth_cells(d):
+    """旧版归档数据没有 by_date_cell 时，用已有字段重建「日期→工作空间→模型」交叉明细。
+
+    已删除的旧主源日志无法重扫，只能在已有汇总上分配：
+    - 行和（当日各工作空间总量）取自 by_date_workspace，列和（当日各模型总量）取自
+      by_date_model，都是精确值；初值取自会话级证据 by_date_conv（会话记录的
+      工作空间/模型/总量），用迭代比例拟合（IPF）把矩阵调平，取整时同时守住行和
+      与列和。因此按工作空间或按模型单独筛选时结果与未筛选口径完全一致；只有
+      「工作空间×模型」同时筛选时是分配值（近似）。
+    - 当日输入/输出/缓存读/请求数按各格总量占比分摊；小时分布按格内总量摊回
+      当日小时分布，保证每格小时之和等于该格总量。总量、请求总数精确。
+    """
+    dm = d.get("by_date_model") or {}
+    dw = d.get("by_date_workspace") or {}
+    dcv = d.get("by_date_conv") or {}
+    di = d.get("by_date_input") or {}
+    do = d.get("by_date_output") or {}
+    dc = d.get("by_date_cached") or {}
+    dh = d.get("by_date_hour") or {}
+    dr = d.get("by_date_requests") or {}
+    cells = {}
+    for date in sorted(set(dm) | set(dw)):
+        rows = {w: int(v) for w, v in (dw.get(date) or {}).items() if int(v) > 0}
+        cols = {m: int(v) for m, v in (dm.get(date) or {}).items() if int(v) > 0}
+        if not rows or not cols:
+            continue
+        # 初值：会话级证据 + 极小平滑项（防止零初始行/列在 IPF 里永远为 0）
+        x = {}
+        day_total = sum(rows.values())
+        for w in rows:
+            for m in cols:
+                x[(w, m)] = rows[w] * cols[m] / float(day_total) * 1e-9
+        for e in (dcv.get(date) or {}).values():
+            w = e.get("workspace") or "unknown"
+            m = e.get("model") or "unknown"
+            t = int(e.get("total") or 0)
+            if t > 0 and w in rows and m in cols:
+                x[(w, m)] = x[(w, m)] + t
+        # IPF：交替缩放，使行和 = rows、列和 = cols
+        for _ in range(40):
+            for w in rows:
+                s = sum(x[(w, m)] for m in cols)
+                if s > 0:
+                    f = rows[w] / s
+                    for m in cols:
+                        x[(w, m)] *= f
+            for m in cols:
+                s = sum(x[(w, m)] for w in rows)
+                if s > 0:
+                    f = cols[m] / s
+                    for w in rows:
+                        x[(w, m)] *= f
+        # 取整：先下取整，余数先按分数余量从大到小补，再按行列余量配平，守住行和与列和
+        base = {(w, m): int(x[(w, m)]) for w in rows for m in cols}
+        row_rem = {w: rows[w] - sum(base[(w, m)] for m in cols) for w in rows}
+        col_rem = {m: cols[m] - sum(base[(w, m)] for w in rows) for m in cols}
+        for (w, m) in sorted(base, key=lambda k: x[k] - base[k], reverse=True):
+            add = min(row_rem[w], col_rem[m])
+            if add > 0:
+                base[(w, m)] += add
+                row_rem[w] -= add
+                col_rem[m] -= add
+        for w in rows:
+            for m in cols:
+                add = min(row_rem[w], col_rem[m])
+                if add > 0:
+                    base[(w, m)] += add
+                    row_rem[w] -= add
+                    col_rem[m] -= add
+        keys = [(w, m) for w in rows for m in cols if base[(w, m)] > 0]
+        if not keys:
+            continue
+        weights = {k: base[k] for k in keys}
+        req_a = _alloc_int(dr.get(date, 0), weights)
+        in_a = _alloc_int(di.get(date, 0), weights)
+        out_a = _alloc_int(do.get(date, 0), weights)
+        ch_a = _alloc_int(dc.get(date, 0), weights)
+        dhours = {}
+        for h, v in (dh.get(date) or {}).items():
+            v = int(v)
+            if v > 0:
+                dhours[str(int(h))] = v
+        day = {}
+        for (w, m) in keys:
+            c = {"t": base[(w, m)], "i": in_a.get((w, m), 0), "o": out_a.get((w, m), 0),
+                 "c": ch_a.get((w, m), 0), "r": req_a.get((w, m), 0), "h": {}}
+            if dhours:
+                c["h"] = {h: v for h, v in _alloc_int(c["t"], dhours).items() if v}
+            day.setdefault(w, {})[m] = c
+        cells[date] = day
+    d["by_date_cell"] = cells
+    return d
 
 
 def _empty_global():
@@ -907,7 +1059,7 @@ def _empty_global():
             "by_date_input": {}, "by_date_output": {}, "by_date_total": {},
             "by_date_requests": {}, "by_date_model": {}, "by_date_workspace": {},
             "by_date_hour": {}, "by_date_conv": {}, "by_date_size": {},
-            "by_date_cached": {}}
+            "by_date_cached": {}, "by_date_cell": {}}
 
 
 # --------------------------------------------------------------------------
@@ -984,6 +1136,12 @@ def archive_load(srcs):
             # 防御：只接受完整的文件级统计结构，历史脏行直接跳过
             if not isinstance(d, dict) or "by_date_total" not in d:
                 continue
+            # 旧版归档缺少交叉维度明细：当场合成（总量/请求精确，输入输出与小时按占比分摊）
+            if "by_date_cell" not in d:
+                try:
+                    _synth_cells(d)
+                except Exception:
+                    pass
             out.append((path, owner, d))
     except Exception:
         pass
@@ -1030,8 +1188,9 @@ def build_global_data(force=False, logs_dir=None, only_source=None):
     cache_path = os.path.join(config_dir(), "usage_cache.json")
     # 缓存版本号：解析器逻辑变化（如时间戳正则支持一位数月日、
     # CodeBuddy 按 step/turn/run 去重、会话明细口径改为含缓存读与 CodeBuddy
-    # 界面 Tokens 对齐）时递增，让旧缓存整体失效强制重扫，避免旧数字一直被复用。
-    CACHE_VER = 5
+    # 界面 Tokens 对齐、新增交叉维度 by_date_cell 支持联动筛选）时递增，
+    # 让旧缓存整体失效强制重扫，避免旧数字一直被复用。
+    CACHE_VER = 6
     mtimes = {}; cached_files = {}
     if not force and os.path.exists(cache_path):
         try:
@@ -1134,9 +1293,73 @@ def _date_minus(datestr, days):
     return dt.strftime("%Y-%m-%d")
 
 
-def compute_usage(range_days=0, force=False, logs_dir=None, source_filter=None):
-    """基于全局嵌套数据，按时间范围 / 数据源过滤并聚合。线程安全由调用方保证。"""
+def _agg_cells(d, dates, ws=None, model=None):
+    """按 (工作空间, 模型) 从交叉明细 by_date_cell 聚合（参数为 None 表示该维度不过滤）。
+    仅用于「点击工作空间 / 模型」后的筛选视图；未筛选时仍走 compute_usage 原有快路径，保证数字零变化。"""
+    inp = out = tot = req = cch = 0
+    by_model = {}; by_ws = {}; by_hour = [0] * 24
+    by_date = {}; by_date_model = {}
+    by_date_input = {}; by_date_output = {}; by_date_cached = {}; by_date_requests = {}
+    convs = {}
+    cells = d.get("by_date_cell") or {}
+    date_set = set(dates)
+    for day, wm in cells.items():
+        if day not in date_set:
+            continue
+        day_tot = 0
+        for w, mm in wm.items():
+            if ws and w != ws:
+                continue
+            for m, c in mm.items():
+                if model and m != model:
+                    continue
+                ct = int(c.get("t", 0)); ci = int(c.get("i", 0)); co = int(c.get("o", 0))
+                cc = int(c.get("c", 0)); cr = int(c.get("r", 0))
+                tot += ct; inp += ci; out += co; cch += cc; req += cr
+                by_model[m] = by_model.get(m, 0) + ct
+                by_ws[w] = by_ws.get(w, 0) + ct
+                for h, v in (c.get("h") or {}).items():
+                    by_hour[int(h)] += int(v)
+                day_tot += ct
+                dmi = by_date_model.setdefault(day, {})
+                dmi[m] = dmi.get(m, 0) + ct
+                by_date_input[day] = by_date_input.get(day, 0) + ci
+                by_date_output[day] = by_date_output.get(day, 0) + co
+                by_date_cached[day] = by_date_cached.get(day, 0) + cc
+                by_date_requests[day] = by_date_requests.get(day, 0) + cr
+        if day_tot:
+            by_date[day] = by_date.get(day, 0) + day_tot
+    for day, cv in (d.get("by_date_conv") or {}).items():
+        if day not in date_set:
+            continue
+        for cid, e in cv.items():
+            if ws and e.get("workspace") != ws:
+                continue
+            if model and e.get("model") != model:
+                continue
+            g = convs.get(cid)
+            if g is None:
+                convs[cid] = {"total": e.get("total", 0), "requests": e.get("requests", 0),
+                              "model": e.get("model", ""), "workspace": e.get("workspace", ""),
+                              "date": day}
+            else:
+                g["total"] += e.get("total", 0); g["requests"] += e.get("requests", 0)
+                if day > g["date"]:
+                    g["date"] = day
+    return {"input": inp, "output": out, "total": tot, "requests": req, "cached": cch,
+            "by_model": by_model, "by_ws": by_ws, "by_hour": by_hour,
+            "by_date": by_date, "by_date_model": by_date_model,
+            "by_date_input": by_date_input, "by_date_output": by_date_output,
+            "by_date_cached": by_date_cached, "by_date_requests": by_date_requests,
+            "by_conv": convs}
+
+
+def compute_usage(range_days=0, force=False, logs_dir=None, source_filter=None,
+                  ws=None, model=None):
+    """基于全局嵌套数据，按时间范围 / 数据源 / 工作空间 / 模型过滤并聚合。线程安全由调用方保证。"""
     sf = None if (not source_filter or source_filter == "all") else source_filter
+    ws = (ws or "").strip() or None
+    model = (model or "").strip() or None
     # 防御：若筛选的源已被移除/停用，回退到「全部合并」，避免页面显示全空。
     valid_ids = {s["id"] for s in source_list() if s.get("enabled", True)}
     if sf and sf not in valid_ids:
@@ -1149,38 +1372,64 @@ def compute_usage(range_days=0, force=False, logs_dir=None, source_filter=None):
         cutoff = _date_minus(anchor, range_days - 1)
         dates = [d for d in dates if d >= cutoff]
 
-    input_t = output_t = total_t = requests_t = cached_t = 0
-    by_model = {}; by_ws = {}; by_hour = [0] * 24
-    by_conv = {}; size_hist = {}
-    for d in dates:
-        input_t += global_d["by_date_input"].get(d, 0)
-        output_t += global_d["by_date_output"].get(d, 0)
-        total_t += global_d["by_date_total"].get(d, 0)
-        requests_t += global_d["by_date_requests"].get(d, 0)
-        cached_t += global_d["by_date_cached"].get(d, 0)
-        for m, v in global_d["by_date_model"].get(d, {}).items():
-            by_model[m] = by_model.get(m, 0) + v
-        for w, v in global_d["by_date_workspace"].get(d, {}).items():
-            by_ws[w] = by_ws.get(w, 0) + v
-        for h, v in global_d["by_date_hour"].get(d, {}).items():
-            by_hour[int(h)] += v
-        for cid, e in global_d["by_date_conv"].get(d, {}).items():
-            g = by_conv.get(cid)
-            if g is None:
-                by_conv[cid] = {"total": e["total"], "requests": e["requests"],
-                                "model": e["model"], "workspace": e["workspace"], "date": d}
-            else:
-                g["total"] += e["total"]; g["requests"] += e["requests"]
-                if d > g["date"]:
-                    g["date"] = d; g["model"] = e["model"]; g["workspace"] = e["workspace"]
-        for b, v in global_d["by_date_size"].get(d, {}).items():
-            size_hist[b] = size_hist.get(b, 0) + v
+    if ws or model:
+        # ---- 筛选视图：从交叉明细聚合 ----
+        a = _agg_cells(global_d, dates, ws, model)
+        input_t, output_t, total_t = a["input"], a["output"], a["total"]
+        requests_t, cached_t = a["requests"], a["cached"]
+        by_model, by_ws, by_hour, by_conv = a["by_model"], a["by_ws"], a["by_hour"], a["by_conv"]
+        by_date_out = a["by_date"]; by_date_model_out = a["by_date_model"]
+        active_days = sorted(by_date_out.keys())
+        size_hist_out = [{"bucket": b[2], "count": 0} for b in SIZE_BUCKETS]
+        # 交叉筛选：本维度不过滤自己，列表保留全部选项供切换 / 取消
+        ws_items = _agg_cells(global_d, dates, None, model)["by_ws"] if ws else by_ws
+        model_items = _agg_cells(global_d, dates, ws, None)["by_model"] if model else by_model
+        models = sorted(by_model.items(), key=lambda x: -x[1])  # 主视图（含全部筛选）的模型数
+        workspaces = sorted(ws_items.items(), key=lambda x: -x[1])
+        model_facet = sorted(model_items.items(), key=lambda x: -x[1])
+    else:
+        input_t = output_t = total_t = requests_t = cached_t = 0
+        by_model = {}; by_ws = {}; by_hour = [0] * 24
+        by_conv = {}; size_hist = {}
+        for d in dates:
+            input_t += global_d["by_date_input"].get(d, 0)
+            output_t += global_d["by_date_output"].get(d, 0)
+            total_t += global_d["by_date_total"].get(d, 0)
+            requests_t += global_d["by_date_requests"].get(d, 0)
+            cached_t += global_d["by_date_cached"].get(d, 0)
+            for m, v in global_d["by_date_model"].get(d, {}).items():
+                by_model[m] = by_model.get(m, 0) + v
+            for w, v in global_d["by_date_workspace"].get(d, {}).items():
+                by_ws[w] = by_ws.get(w, 0) + v
+            for h, v in global_d["by_date_hour"].get(d, {}).items():
+                by_hour[int(h)] += v
+            for cid, e in global_d["by_date_conv"].get(d, {}).items():
+                g = by_conv.get(cid)
+                if g is None:
+                    by_conv[cid] = {"total": e["total"], "requests": e["requests"],
+                                    "model": e["model"], "workspace": e["workspace"], "date": d}
+                else:
+                    g["total"] += e["total"]; g["requests"] += e["requests"]
+                    if d > g["date"]:
+                        g["date"] = d; g["model"] = e["model"]; g["workspace"] = e["workspace"]
+            for b, v in global_d["by_date_size"].get(d, {}).items():
+                size_hist[b] = size_hist.get(b, 0) + v
+        by_date_out = global_d["by_date_total"]; by_date_model_out = global_d["by_date_model"]
+        active_days = dates
+        models = sorted(by_model.items(), key=lambda x: -x[1])
+        workspaces = sorted(by_ws.items(), key=lambda x: -x[1])
+        model_facet = models
+        size_hist_out = [{"bucket": b[2], "count": size_hist.get(b[2], 0)}
+                         for b in SIZE_BUCKETS]
 
-    models = sorted(by_model.items(), key=lambda x: -x[1])
-    workspaces = sorted(by_ws.items(), key=lambda x: -x[1])
     convs = sorted(by_conv.items(), key=lambda x: -x[1]["total"])[:15]
-    size_hist_out = [{"bucket": b[2], "count": size_hist.get(b[2], 0)}
-                     for b in SIZE_BUCKETS]
+
+    # 全局模型顺序（不随筛选变化，用于前端固定配色）
+    gm = {}
+    for dm in global_d["by_date_model"].values():
+        for m, v in dm.items():
+            gm[m] = gm.get(m, 0) + v
+    model_order = [m for m, _ in sorted(gm.items(), key=lambda x: -x[1])]
 
     ratio = (input_t / output_t) if output_t else 0
     est_cost = sum(by_model.get(m, 0) / 1_000_000 * PRICING.get(m, 0.5)
@@ -1192,10 +1441,20 @@ def compute_usage(range_days=0, force=False, logs_dir=None, source_filter=None):
     by_source = []
     for sid, info in per_source.items():
         gd = info["d"]
-        sds = [d for d in sorted(gd["by_date_total"]) if d in date_set]
-        cids = set()
-        for d in sds:
-            cids.update(gd["by_date_conv"].get(d, {}).keys())
+        if ws or model:
+            fa = _agg_cells(gd, dates, ws, model)
+            sds = sorted(fa["by_date"].keys())
+            s_total = fa["total"]; s_cached = fa["cached"]; s_requests = fa["requests"]
+            s_sessions = len(fa["by_conv"])
+        else:
+            sds = [d for d in sorted(gd["by_date_total"]) if d in date_set]
+            cids = set()
+            for d in sds:
+                cids.update(gd["by_date_conv"].get(d, {}).keys())
+            s_total = sum(gd["by_date_total"].get(d, 0) for d in sds)
+            s_cached = sum(gd.get("by_date_cached", {}).get(d, 0) for d in sds)
+            s_requests = sum(gd["by_date_requests"].get(d, 0) for d in sds)
+            s_sessions = len(cids)
         meta = src_meta.get(sid, {})
         gran = info.get("gran") or {}
         used = [k for k in ("step", "turn", "run", "request") if gran.get(k)]
@@ -1212,10 +1471,10 @@ def compute_usage(range_days=0, force=False, logs_dir=None, source_filter=None):
             "logFiles": info["files"], "archivedFiles": info.get("archived", 0),
             "records": info.get("records", 0),
             "metric": metric,
-            "total": sum(gd["by_date_total"].get(d, 0) for d in sds),
-            "cached": sum(gd.get("by_date_cached", {}).get(d, 0) for d in sds),
-            "requests": sum(gd["by_date_requests"].get(d, 0) for d in sds),
-            "sessions": len(cids),
+            "total": s_total,
+            "cached": s_cached,
+            "requests": s_requests,
+            "sessions": s_sessions,
             "days": len(sds),
             "dateFrom": sds[0] if sds else "", "dateTo": sds[-1] if sds else "",
         })
@@ -1242,14 +1501,16 @@ def compute_usage(range_days=0, force=False, logs_dir=None, source_filter=None):
             "estCost": round(est_cost, 2),
         },
         "pricing": PRICING,
-        "byModel": [{"model": m, "total": v} for m, v in models],
+        "filters": {"workspace": ws or "", "model": model or ""},
+        "modelOrder": model_order,
+        "byModel": [{"model": m, "total": v} for m, v in model_facet],
         "byWorkspace": [{"workspace": w, "total": v} for w, v in workspaces],
-        "byDate": [{"date": d, "total": global_d["by_date_total"].get(d, 0)} for d in dates],
-        "byDateModel": {d: global_d["by_date_model"].get(d, {}) for d in dates},
+        "byDate": [{"date": d, "total": by_date_out.get(d, 0)} for d in dates],
+        "byDateModel": {d: by_date_model_out.get(d, {}) for d in dates},
         "byHour": [{"hour": h, "total": by_hour[h]} for h in range(24)],
         "byConv": [{"convId": c, **e} for c, e in convs],
         "sizeHist": size_hist_out,
-        "activeDays": dates,
+        "activeDays": active_days,
         "autostart": get_autostart(),
         "port": STATE["port"],
     }
@@ -1260,9 +1521,11 @@ _USAGE_RESULT_TTL = 3.0    # 3 秒内相同请求直接复用，避免自动刷�
 _USAGE_RESULT_LOCK = threading.Lock()
 
 
-def get_usage(force=False, range_days=0, source=None):
+def get_usage(force=False, range_days=0, source=None, ws=None, model=None):
     """带短 TTL 结果缓存 + 串行化：防止自动刷新和超时重试并发触发重复扫描而卡死。"""
-    key = (int(range_days or 0), source or "all")
+    ws = (ws or "").strip() or None
+    model = (model or "").strip() or None
+    key = (int(range_days or 0), source or "all", ws or "", model or "")
     now = time.time()
     if not force:
         with _USAGE_RESULT_LOCK:
@@ -1272,17 +1535,19 @@ def get_usage(force=False, range_days=0, source=None):
     # 用 usage_lock 串行化真正的计算（避免多线程同时读写 usage_cache.json）
     with STATE["usage_lock"]:
         data = compute_usage(range_days=range_days, force=force,
-                             source_filter=source)
+                             source_filter=source, ws=ws, model=model)
     if not force:
         with _USAGE_RESULT_LOCK:
             _USAGE_RESULT_CACHE[key] = (now + _USAGE_RESULT_TTL, data)
     return data
 
 
-def refresh_usage(range_days=0, source=None):
-    d = get_usage(force=True, range_days=range_days, source=source)
+def refresh_usage(range_days=0, source=None, ws=None, model=None):
+    ws = (ws or "").strip() or None
+    model = (model or "").strip() or None
+    d = get_usage(force=True, range_days=range_days, source=source, ws=ws, model=model)
     # 强制刷新后同步更新缓存，避免紧接着的普通请求又触发重扫
-    key = (int(range_days or 0), source or "all")
+    key = (int(range_days or 0), source or "all", ws or "", model or "")
     with _USAGE_RESULT_LOCK:
         _USAGE_RESULT_CACHE[key] = (time.time() + _USAGE_RESULT_TTL, d)
     return d
@@ -1728,13 +1993,22 @@ class Handler(BaseHTTPRequestHandler):
         qp = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
         return (qp.get("source", [""])[0] or "").strip() or None
 
+    def _ws(self):
+        qp = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        return (qp.get("ws", [""])[0] or "").strip() or None
+
+    def _model(self):
+        qp = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+        return (qp.get("model", [""])[0] or "").strip() or None
+
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path
         if path in ("/", "/index.html"):
             self._send(200, get_html(), "text/html; charset=utf-8")
         elif path == "/api/usage":
             self._send(200, get_usage(force=False, range_days=self._range(),
-                                      source=self._source()))
+                                      source=self._source(),
+                                      ws=self._ws(), model=self._model()))
         elif path == "/api/sources":
             self._send(200, {"ok": True, "items": source_list(),
                              "archiveDb": STATE.get("archive_db", "")})
@@ -1821,7 +2095,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/refresh":
             try:
                 self._send(200, refresh_usage(range_days=self._range(),
-                                              source=self._source()))
+                                              source=self._source(),
+                                              ws=self._ws(), model=self._model()))
             except Exception as e:
                 self._send(500, {"ok": False, "error": str(e)})
         elif path == "/api/sources":
